@@ -1,0 +1,4 @@
+# MMU がないと、シェルは $( ) や ( ) のたびに自分を起動し直し、このファイルをもう一度読む。
+# ここで `id -u` のようなコマンドの埋め込みを使うと、呼び出しが止まらなくなるので使わない。
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin:/root
+export HOME=/root

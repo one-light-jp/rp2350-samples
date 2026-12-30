@@ -1,0 +1,56 @@
+; SD カードの 4 ビットモード。1 クロック = 4 サイクル (150 MHz なら 37.5 MHz)
+; CLK は side で動かす。FIFO が空や満杯になると、CLK ごと止まって待つ
+
+.program sd_cmd              ; コマンドを送り、返事を受ける
+.side_set 1
+.wrap_target
+top:
+    out x, 16       side 0      ; 送るビット数 - 1。次のコマンドをここで待つ
+    out y, 16       side 0      ; 返事のビット数 (0 = 返事なし)
+    set pindirs, 1  side 0
+send:
+    out pins, 1     side 0 [1]
+    jmp x-- send    side 1 [1]
+    set pindirs, 0  side 0 [1]
+    jmp !y top      side 1 [1]
+wait_rsp:
+    nop             side 0 [1]
+    jmp pin wait_rsp side 1 [1] ; CMD が 0 になるまで待つ
+    in null, 1      side 0 [1]  ; 今の 0 を 1 ビット目にする
+bits:
+    in pins, 1      side 1 [1]
+    jmp y-- bits    side 0 [1]
+.wrap
+
+.program sd_read             ; データを読む
+.side_set 1
+.wrap_target
+start:
+    mov x, y        side 0 [1]  ; 1 ブロックの長さ
+    jmp pin start   side 1 [1]  ; DAT0 が 0 になるまで待つ
+    nop             side 0 [1]
+data:
+    in pins, 4      side 1 [1]  ; CLK を上げる瞬間に、4 本まとめて読む
+    jmp x-- data    side 0 [1]
+.wrap
+
+.program sd_write            ; データを書く
+.side_set 1
+go:
+    mov x, y        side 0 [1]
+    set pindirs, 15 side 1 [1]
+public data:
+    out pins, 4     side 0 [1]  ; CLK を下げるときに、4 本まとめて出す
+    jmp x-- data    side 1 [1]
+    set pindirs, 0  side 0 [1]  ; 線をカードに渡す
+    out null, 28    side 1 [1]  ; 使わなかった残りを捨てる
+wait_st:
+    nop             side 0 [1]
+    jmp pin wait_st side 1 [1]
+    set x, 7        side 0 [1]
+reply:
+    in pins, 1      side 1 [1]  ; 「正しく届いた」の返事
+    jmp x-- reply   side 0 [1]
+busy:
+    jmp pin go      side 1 [1]  ; 書き終わると DAT0 が 1 に戻る
+    jmp busy        side 0 [1]

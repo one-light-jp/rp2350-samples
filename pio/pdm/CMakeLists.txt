@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(recorder C CXX ASM)
+pico_sdk_init()
+
+add_executable(recorder main.c)
+pico_generate_pio_header(recorder ${CMAKE_CURRENT_LIST_DIR}/i2s.pio)
+pico_generate_pio_header(recorder ${CMAKE_CURRENT_LIST_DIR}/pdm.pio)
+target_link_libraries(recorder pico_stdlib hardware_pio hardware_dma hardware_clocks)
+pico_add_extra_outputs(recorder)

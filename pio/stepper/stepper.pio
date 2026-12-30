@@ -1,0 +1,9 @@
+; 1 ワード = 4 つのコイルの形 (4 ビット) と、次の一歩までの時間 (28 ビット)
+; 1 命令 = 1 マイクロ秒で動かす
+.program stepper
+.wrap_target
+    out pins, 4         ; コイルの形を出す
+    out x, 28           ; 待つ長さ
+rest:
+    jmp x-- rest        ; x + 1 マイクロ秒待つ
+.wrap

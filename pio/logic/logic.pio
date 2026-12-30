@@ -1,0 +1,30 @@
+; 入力の値が、次に実行する番地になる。その番地の side が、答えになる
+; つまり、side の列が真理値表。書き換えると別の回路になる
+
+.program and_gate               ; 入力 A, B → 出力 1 本
+.side_set 1
+.origin 0
+    mov pc, pins    side 0      ; 0 番地: A=0 B=0
+    mov pc, pins    side 0      ; 1 番地: A=1 B=0
+    mov pc, pins    side 0      ; 2 番地: A=0 B=1
+    mov pc, pins    side 1      ; 3 番地: A=1 B=1
+
+.program half_adder             ; 入力 A, B → 1 の位、2 の位
+.side_set 2
+.origin 0
+    mov pc, pins    side 0b00   ; 0 + 0 = 0
+    mov pc, pins    side 0b01   ; 1 + 0 = 1
+    mov pc, pins    side 0b01   ; 0 + 1 = 1
+    mov pc, pins    side 0b10   ; 1 + 1 = 2
+
+.program latch                  ; 入力 SET, RESET と、今の出力 Q → 次の Q
+.side_set 1
+.origin 0
+    mov pc, pins    side 0      ; Q=0 のまま
+    mov pc, pins    side 1      ; SET で 1 にする
+    mov pc, pins    side 0      ; RESET で 0 にする
+    mov pc, pins    side 0      ; 両方なら RESET が勝つ
+    mov pc, pins    side 1      ; Q=1 のまま
+    mov pc, pins    side 1      ; SET
+    mov pc, pins    side 0      ; RESET
+    mov pc, pins    side 0      ; 両方

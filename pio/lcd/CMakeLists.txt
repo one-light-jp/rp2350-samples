@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(lcd C CXX ASM)
+pico_sdk_init()
+
+add_executable(lcd main.c)
+pico_generate_pio_header(lcd ${CMAKE_CURRENT_LIST_DIR}/lcd.pio)
+target_link_libraries(lcd pico_stdlib hardware_pio hardware_dma hardware_clocks)
+pico_add_extra_outputs(lcd)

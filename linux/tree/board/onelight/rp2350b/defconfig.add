@@ -1,0 +1,15 @@
+# もとの設定 (raspberrypi-pico2_defconfig) から変える項目だけを書く。adapt.py が、もとの設定に重ねる
+# 標準版の RP2350Bボード用: フラッシュ 16 MB、PSRAM 8 MB
+
+# /etc の中身、例のプログラムのコンパイル、書き込み用イメージ
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL)/board/onelight/rp2350b/rootfs_overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL)/board/onelight/rp2350b/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL)/board/onelight/rp2350b/post-image.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT_ARGS=""
+
+# BusyBox を小さくする
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL)/board/onelight/rp2350b/busybox.config"
+
+# カーネルに GPIO と LED を追加し、このボードのデバイスツリーを使う
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL)/board/raspberrypi/raspberrypi-pico2/raspberrypi-pico2.config $(BR2_EXTERNAL)/board/onelight/rp2350b/linux.config"
+BR2_LINUX_KERNEL_CUSTOM_DTS_DIR="$(BR2_EXTERNAL)/board/onelight/rp2350b/dts/"

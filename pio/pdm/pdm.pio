@@ -1,0 +1,8 @@
+; PDM マイクから 1 ビットの音を取り込む。1 ビット = 2 サイクル
+
+.program pdm_in
+.side_set 1
+.wrap_target
+    in pins, 1      side 1      ; CLK を上げる瞬間に、マイクの 1 ビットを読む
+    nop             side 0      ; CLK を下げる。マイクが次のビットを出す
+.wrap

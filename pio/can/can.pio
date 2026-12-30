@@ -1,0 +1,33 @@
+; CAN の 1 ビットを送り、同時に受ける。1 ビット = 40 サイクル
+; CPU は、受けた 1 ビットごとに、次に送る 1 ビットを返す
+
+.program can_bit
+.wrap_target
+begin:
+    out x, 1                ; 次に送るビットをもらう
+    mov pins, x             ; 線に出す。0 が強く、1 は手を離した状態
+    jmp !x strong
+sync:
+    set y, 11               ; 1 を送っている間は、ほかの人の声を聞く
+low:
+    jmp pin high
+    jmp y-- low
+    in null, 1      [10]    ; 0 と読んだ
+    jmp begin
+high:
+    jmp y-- check
+    in x, 1                 ; 1 と読んだ
+    set y, 3        [1]
+early:
+    jmp pin still           ; 予定より早く 0 になったら、次のビットを始める
+    jmp begin
+still:
+    jmp y-- early
+    jmp begin
+check:
+    jmp pin high
+    jmp sync                ; 1 から 0 に変わった。ここを始まりとして数え直す
+strong:
+    nop             [24]    ; 0 を送っている間は、数え直さない
+    in pins, 1      [11]
+.wrap

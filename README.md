@@ -1,0 +1,78 @@
+# RP2350 サンプル集
+
+有限会社ワンライトの、RP2350 のサンプルプログラムです。[RP2350Bボード](https://www.one-light.jp/product/rp2350b/)（RP2350B、フラッシュ 16 MB、PSRAM 8 MB）に合わせています。
+
+> [!WARNING]
+> ビルドと PC 上の確認までです。RP2350Bボードの実機では、まだ確かめていません。
+
+## Linux
+
+[`linux/`](linux): RISC-V コアと PSRAM で、Linux 6.15 を動かします。構築の方法は、中の README と[ホームページ](https://www.one-light.jp/product/rp2350b/linux/)にあります。
+
+## PIO
+
+配線としくみは、それぞれのフォルダーの README にあります。「ページ」は、図を動かして試せるホームページ版です。
+
+| フォルダー | 内容 | 説明 |
+|---|---|---|
+| [`pio/logic/`](pio/logic) | PIO で作る論理回路 | [ページ](https://www.one-light.jp/product/rp2350b/pio/logic/) |
+| [`pio/seg7/`](pio/seg7) | 7 セグ 4 桁のタイマー | [ページ](https://www.one-light.jp/product/rp2350b/pio/seg7/) |
+| [`pio/usbhost/`](pio/usbhost) | USB キーボードをつなぐ（USB ホスト） | [ページ](https://www.one-light.jp/product/rp2350b/pio/) |
+| [`pio/uart/`](pio/uart) | UART を 4 個増やして、USB 1 本で PC へ | [ページ](https://www.one-light.jp/product/rp2350b/pio/uart/) |
+| [`pio/sd/`](pio/sd) | SD カードを 4 ビットモードで読み書き | [ページ](https://www.one-light.jp/product/rp2350b/pio/sd/) |
+| [`pio/i2s/`](pio/i2s) | 電子ピアノ（I2S） | [ページ](https://www.one-light.jp/product/rp2350b/pio/i2s/) |
+| [`pio/pdm/`](pio/pdm) | ボイスレコーダー（PDM マイク） | [ページ](https://www.one-light.jp/product/rp2350b/pio/pdm/) |
+| [`pio/vga/`](pio/vga) | ブロック崩し（VGA 640×480） | [ページ](https://www.one-light.jp/product/rp2350b/pio/vga/) |
+| [`pio/lcd/`](pio/lcd) | 8 ビット並列の LCD に、毎秒 60 画面 | [ページ](https://www.one-light.jp/product/rp2350b/pio/lcd/) |
+| [`pio/can/`](pio/can) | 2 台を CAN でつなぐ | [ページ](https://www.one-light.jp/product/rp2350b/pio/can/) |
+| [`pio/led/`](pio/led) | カラー LED（WS2812B） | [ページ](https://www.one-light.jp/product/rp2350b/pio/led/) |
+| [`pio/encoder/`](pio/encoder) | ロータリーエンコーダを数える | [ページ](https://www.one-light.jp/product/rp2350b/pio/encoder/) |
+| [`pio/ir/`](pio/ir) | 赤外線リモコンの送受信 | [ページ](https://www.one-light.jp/product/rp2350b/pio/ir/) |
+| [`pio/stepper/`](pio/stepper) | ステッピングモーターを回す | [ページ](https://www.one-light.jp/product/rp2350b/pio/stepper/) |
+
+## 2 コア
+
+同じ計算を 2 つのコアで分ける方法や、注意する所を、順番に紹介します。こちらも、説明はフォルダーの README にあります。
+
+| フォルダー | 内容 | 説明 |
+|---|---|---|
+| [`multicore/first/`](multicore/first) | 2 つ目のコアを動かす | [ページ](https://www.one-light.jp/product/rp2350b/multicore/) |
+| [`multicore/talk/`](multicore/talk) | コアどうしで話す（FIFO、キュー） | [ページ](https://www.one-light.jp/product/rp2350b/multicore/talk/) |
+| [`multicore/race/`](multicore/race) | 2 コアの落とし穴 | [ページ](https://www.one-light.jp/product/rp2350b/multicore/race/) |
+| [`multicore/split/`](multicore/split) | 計算を半分ずつ（マンデルブロ集合） | [ページ](https://www.one-light.jp/product/rp2350b/multicore/split/) |
+| [`multicore/dedicated/`](multicore/dedicated) | 時間に厳しい仕事をまかせる | [ページ](https://www.one-light.jp/product/rp2350b/multicore/dedicated/) |
+| [`multicore/limits/`](multicore/limits) | 速くならないとき | [ページ](https://www.one-light.jp/product/rp2350b/multicore/limits/) |
+| [`multicore/riscv/`](multicore/riscv) | 同じ計算を Arm と RISC-V で比べる | [ページ](https://www.one-light.jp/product/rp2350b/multicore/riscv/) |
+
+## ビルド
+
+[Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.3.0 と Arm 用の GCC を使います。環境変数 `PICO_SDK_PATH` に SDK の場所を設定し、このフォルダーで実行します。
+
+```sh
+cmake -S pio/led -B build/led -G Ninja -DPICO_BOARD=rp2350b_board -DPICO_BOARD_HEADER_DIRS=$PWD/boards
+cmake --build build/led
+```
+
+`build/led/` にできた `.uf2` を、BOOTSEL で書き込みます。ほかのサンプルは、`pio/led` の所を変えます。
+
+次の 2 つは、先に外部のファイルが要ります。
+
+- `pio/uart`: [pico-examples](https://github.com/raspberrypi/pico-examples) の `pio/uart_rx/uart_rx.pio` を、`pio/uart/` に置く
+- `pio/usbhost`: `pio/usbhost/` で `git clone https://github.com/sekigon-gonnoc/Pico-PIO-USB` を実行する
+
+`multicore/riscv` を RISC-V で動かすには、RISC-V 用の GCC で `-DPICO_PLATFORM=rp2350-riscv` を付けてビルドします。
+
+## サンプルを追加するとき
+
+`pio/`、`multicore/` などの下に、題材ごとのフォルダーを 1 つ作り、`CMakeLists.txt` と `main.c` を入れます。種類が違う物は、新しいフォルダー（例: `usb/`）を上に作ります。上の表にも 1 行追加します。
+
+## ライセンス
+
+[MIT ライセンス](LICENSE)です。Copyright (c) 2026 有限会社ワンライト
+
+次のファイルは、もとのライセンスに従います。
+
+- `boards/rp2350b_board.h`: MIT、Copyright (c) 2026 RP2350B Board project（[全文](LICENSES/MIT-boards.txt)）
+- `pio/i2s`・`pio/pdm`・`pio/vga` の `i2s.pio`: BSD-3-Clause、Copyright (c) 2020 Raspberry Pi (Trading) Ltd.（[全文](LICENSES/BSD-3-Clause-RaspberryPi.txt)）
+
+`linux/` は、[pi-pico2-linux](https://github.com/Mr-Bossman/pi-pico2-linux) を利用者が取得して使います。もとのプロジェクトのファイルは、このリポジトリに入れていません。

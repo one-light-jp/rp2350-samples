@@ -1,0 +1,19 @@
+; I2S で 16 ビットのステレオを送る。1 ビット = 2 サイクル
+; pico-extras の audio_i2s.pio をもとに、コメントを日本語にした
+; Copyright (c) 2020 Raspberry Pi (Trading) Ltd.
+; SPDX-License-Identifier: BSD-3-Clause
+
+.program i2s_out
+.side_set 2                         ; 左の桁 = LRC、右の桁 = BCLK
+
+send_r:                             ; 右の音。LRC = 1
+    out pins, 1         side 0b10   ; BCLK を下げて、次のビットを出す
+    jmp x-- send_r      side 0b11   ; BCLK を上げる。アンプはここで読む
+    out pins, 1         side 0b00   ; 最後の 1 ビットは、LRC を切り替えてから出す
+    set x, 14           side 0b01
+send_l:                             ; 左の音。LRC = 0
+    out pins, 1         side 0b00
+    jmp x-- send_l      side 0b01
+    out pins, 1         side 0b10
+public start:
+    set x, 14           side 0b11

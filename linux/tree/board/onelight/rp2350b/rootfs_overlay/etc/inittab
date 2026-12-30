@@ -1,0 +1,5 @@
+::sysinit:/bin/mount -a
+::sysinit:/bin/hostname -F /etc/hostname
+::sysinit:/bin/cat /etc/motd
+console::respawn:-/bin/sh
+::shutdown:/bin/umount -a -r

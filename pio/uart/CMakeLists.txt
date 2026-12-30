@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(uart_hub C CXX ASM)
+pico_sdk_init()
+
+add_executable(uart_hub main.c usb_descriptors.c)
+pico_generate_pio_header(uart_hub ${CMAKE_CURRENT_LIST_DIR}/uart_rx.pio)
+target_include_directories(uart_hub PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(uart_hub pico_stdlib pico_unique_id hardware_pio tinyusb_device)
+pico_add_extra_outputs(uart_hub)

@@ -1,0 +1,8 @@
+; 1 語 = 出す形 (下の 16 ビット) + 光らせる時間 (上の 16 ビット)
+.program seg7
+.wrap_target
+    out pins, 16        ; 桁と形を、いっぺんに出す
+    out x, 16           ; 待つ時間をもらう
+hold:
+    jmp x-- hold        ; 1 回で 1 マイクロ秒
+.wrap

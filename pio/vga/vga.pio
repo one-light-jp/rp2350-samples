@@ -1,0 +1,56 @@
+; VGA 640×480。3 つのステートマシンが、irq で足並みをそろえる
+
+; 横の同期。1 サイクル = 1 ピクセル。1 行 = 800 ピクセル
+.program vga_hsync
+.side_set 1
+.wrap_target
+    irq 0           side 0 [15]     ; 行の始まりを、縦の係に知らせる
+    set x, 3        side 0 [15]
+low:
+    jmp x-- low     side 0 [15]     ; 0 を 96 ピクセル
+    set x, 31       side 1 [15]
+high1:
+    jmp x-- high1   side 1 [15]
+    set x, 9        side 1 [15]
+high2:
+    jmp x-- high2   side 1 [15]     ; 1 を 704 ピクセル
+.wrap
+
+; 縦の同期。行を数える。1 画面 = 525 行
+.program vga_vsync
+    pull                            ; 479 を受け取る
+.wrap_target
+    mov x, osr
+draw:
+    wait 1 irq 0
+    irq 1                           ; 絵のある行だけ、色の係を動かす
+    jmp x-- draw                    ; 480 行
+    set y, 9
+front:
+    wait 1 irq 0
+    jmp y-- front                   ; 絵のない 10 行
+    wait 1 irq 0
+    set pins, 0                     ; 縦の同期を 2 行
+    wait 1 irq 0
+    wait 1 irq 0
+    set pins, 1
+    set y, 31
+back:
+    wait 1 irq 0
+    jmp y-- back                    ; 残り。合わせて 33 行
+.wrap
+
+; 色。1 ピクセル = 6 サイクル
+.program vga_rgb
+    out y, 32                       ; 639 を受け取る
+.wrap_target
+    wait 1 irq 1
+    set x, 26
+skip:
+    jmp x-- skip    [31]            ; 27 × 32 サイクル = 144 ピクセル待つ
+    mov x, y
+pixel:
+    out pins, 8     [4]             ; 8 本に 1 ピクセルの色を出す
+    jmp x-- pixel                   ; 640 回
+    mov pins, null                  ; 絵の外は、必ず黒にする
+.wrap

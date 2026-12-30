@@ -1,0 +1,29 @@
+; 送る: 1 語 = 光らせる回数 (下の 16 ビット) + 休む回数 (上の 16 ビット)。1 回は 38 kHz の 1 周期
+.program ir_tx
+.side_set 1
+.wrap_target
+    out x, 16       side 0
+mark:
+    nop             side 1 [3]  ; 12 分の 4 だけ光る
+    jmp x-- mark    side 0 [7]  ; 残りは消す
+    out x, 16       side 0
+space:
+    jmp x-- space   side 0 [11] ; 光らせずに、1 周期ずつ休む
+.wrap
+
+; 受ける: 線が 0 になってから、次に 0 になるまでの長さを測る。1 = 10 マイクロ秒
+.program ir_rx
+.wrap_target
+    mov x, ~null
+low:
+    jmp x-- low2    ; 0 の間、数える
+low2:
+    jmp pin high
+    jmp low
+high:
+    jmp x-- high2 [1] ; 1 の間も、同じ速さで数える
+high2:
+    jmp pin high
+    mov isr, ~x
+    push noblock
+.wrap

@@ -1,0 +1,37 @@
+; 番地 0〜15 は、前の A・B と今の A・B を並べた 4 ビット。どちらへ回ったかの表になっている
+.program encoder
+.fifo txput
+.origin 0
+    jmp same        ; 00 → 00
+    jmp up          ; 00 → 01
+    jmp down        ; 00 → 10
+    jmp same        ; 00 → 11 (飛んだので数えない)
+    jmp down        ; 01 → 00
+    jmp same        ; 01 → 01
+    jmp same        ; 01 → 10 (飛んだ)
+    jmp up          ; 01 → 11
+    jmp up          ; 10 → 00
+    jmp same        ; 10 → 01 (飛んだ)
+    jmp same        ; 10 → 10
+    jmp down        ; 10 → 11
+    jmp same        ; 11 → 00 (飛んだ)
+    jmp down        ; 11 → 01
+    jmp up          ; 11 → 10
+    jmp same        ; 11 → 11
+down:
+    jmp x-- same    ; 1 減らす
+.wrap_target
+public same:
+    mov isr, x
+    mov rxfifo[0], isr  ; 今の数を、CPU がいつでも読める所に置く
+    mov isr, null
+    in y, 2         ; 前の A・B
+    in pins, 2      ; 今の A・B
+    mov y, isr      ; 次の回のために覚える
+    mov pc, isr     ; 表の番地へ飛ぶ
+up:
+    mov x, ~x       ; 1 増やす命令はないので、反転して 1 減らし、また反転する
+    jmp x-- up2
+up2:
+    mov x, ~x
+.wrap

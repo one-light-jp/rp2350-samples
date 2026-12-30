@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(sd4 C CXX ASM)
+pico_sdk_init()
+
+add_executable(sd4 main.c sd4.c)
+pico_generate_pio_header(sd4 ${CMAKE_CURRENT_LIST_DIR}/sd4.pio)
+target_link_libraries(sd4 pico_stdlib hardware_pio hardware_dma hardware_clocks)
+pico_enable_stdio_usb(sd4 1)
+pico_enable_stdio_uart(sd4 0)
+pico_add_extra_outputs(sd4)
