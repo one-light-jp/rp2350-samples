@@ -29,6 +29,7 @@
 | [`pio/encoder/`](pio/encoder) | ロータリーエンコーダを数える | [ページ](https://www.one-light.jp/product/rp2350b/pio/encoder/) |
 | [`pio/ir/`](pio/ir) | 赤外線リモコンの送受信 | [ページ](https://www.one-light.jp/product/rp2350b/pio/ir/) |
 | [`pio/stepper/`](pio/stepper) | ステッピングモーターを回す | [ページ](https://www.one-light.jp/product/rp2350b/pio/stepper/) |
+| [`pio/ether/`](pio/ether) | LAN につなぐ（100 Mbps イーサネット、LAN8720A） | [ページ](https://www.one-light.jp/product/rp2350b/pio/ether/) |
 
 ## 2 コア
 

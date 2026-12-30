@@ -1,0 +1,69 @@
+; RMII: 50 MHz の時計に合わせて、2 ビットずつ送り、2 ビットずつ受ける。毎秒 1 億ビット
+; 時計は PHY が作り、GP25 に届く。PIO は 150 MHz なので、時計の 1 周期は約 3 サイクル
+
+.define public CLK 25
+
+.program rmii_rx                ; 受ける。IN は RXD0、RXD1、CRS_DV の順
+.wrap_target
+    mov isr, null               ; 半端なビットを捨てて、次に備える
+    wait 1 pin 2                ; だれかが話し始めた (CRS_DV)
+    wait 1 pin 1                ; 01 01 01 … と続く合図の、最後の 11
+    wait 0 gpio CLK
+more:
+    wait 1 gpio CLK
+    in pins, 2
+    wait 1 gpio CLK
+    in pins, 2
+    jmp pin more                ; CRS_DV が 1 の間、続ける
+    irq set 0                   ; 終わった
+.wrap
+
+.program rmii_mark              ; 「終わった」を、DMA への合図に変える
+.wrap_target
+    wait 1 irq 0    [15]        ; 最後のバイトがメモリーに届くまで、少し待つ
+    push
+.wrap
+
+.program rmii_tx                ; 送る。OUT は TXD0、TXD1。サイドセットは TX_EN
+.side_set 1
+.wrap_target
+    set pins, 1         side 0  ; 合図の 01 を先に出しておく
+    out x, 32           side 0  ; 長さ (4 ビットを 1 と数えて、−1)
+public tick0:
+    wait 1 gpio CLK     side 0      ; 前に残っていた分
+public tick1:
+    wait 1 gpio CLK     side 0
+    nop                 side 1      ; ここから話し始める。01 を 4 回で 1 バイト
+public tick2:
+    wait 1 gpio CLK     side 1 [1]  ; [1] は、時計の同じ山を 2 回数えないため
+public tick3:
+    wait 1 gpio CLK     side 1 [1]
+public tick4:
+    wait 1 gpio CLK     side 1 [1]
+more:
+public tick5:
+    wait 1 gpio CLK     side 1
+    out pins, 2         side 1
+public tick6:
+    wait 1 gpio CLK     side 1
+    out pins, 2         side 1
+    jmp x-- more        side 1
+public tick7:
+    wait 1 gpio CLK     side 1  ; 最後の 2 ビットが読まれるまで
+    set y, 17           side 0
+gap:
+    jmp y-- gap         side 0 [7]      ; 次まで 0.96 マイクロ秒あける。イーサネットの決まり
+.wrap
+
+.program rmii_relay1            ; 時計を中継して、送る瞬間を 2 サイクル遅らせる
+.wrap_target
+public edge:
+    wait 1 gpio CLK
+    irq set 4
+.wrap
+
+.program rmii_relay2            ; もう 1 段
+.wrap_target
+    wait 1 irq 4
+    irq set 5
+.wrap
