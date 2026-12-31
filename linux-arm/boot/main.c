@@ -8,6 +8,7 @@
 #if PICO_PSRAM_SIZE_BYTES
 #include "hardware/flash.h"
 #include "hardware/psram.h"
+#include "pico/rand.h"
 
 #define PSRAM_RAW 0x15000000u           // キャッシュを通さない PSRAM の番地
 
@@ -43,7 +44,7 @@ FLASH_ENTRY(flash_erase_entry, 0)
 FLASH_ENTRY(flash_program_entry, 1)
 
 // Linux のドライバー (kernel/mtd-rp2350.c) が読む表。SRAM の 0x20080000 に置く
-struct flash_ops { uint32_t magic; void (*erase)(uint32_t, uint32_t), (*program)(uint32_t, uint32_t); uint8_t *buf; };
+struct flash_ops { uint32_t magic; void (*erase)(uint32_t, uint32_t), (*program)(uint32_t, uint32_t); uint8_t *buf; uint32_t seed[8]; };
 static struct flash_ops __used __attribute__((section(".scratch_x.flash_ops"))) flash_ops = {0x31574c46, flash_erase_entry, flash_program_entry, flash_buf};
 #endif
 
@@ -68,7 +69,9 @@ int main(void) {
     while (true) tight_loop_contents();
   }
   uart_puts(uart0, "PSRAM 8 MB OK\r\n");
-  pico_default_asm_volatile("" :: "r" (&flash_ops));   // 使うのは Linux なので、ここで触れておかないと、リンカーに捨てられる
+  // RP2350 の乱数の回路から取った種。これがないと、Linux の乱数が使えるまで 3 分近くかかる
+  for (int i = 0; i < 8; i++) flash_ops.seed[i] = get_rand_32();
+  pico_default_asm_volatile("" :: "r" (&flash_ops) : "memory");   // 使うのは Linux なので、消されないようにする
   gpio_init(6); gpio_init(7);           // LED。Linux はピンの設定を変えないので、ここで用意する
   gpio_init(16); gpio_pull_up(16);      // ボタン
 #endif

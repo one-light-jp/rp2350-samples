@@ -6,7 +6,7 @@ pico_sdk_init()
 add_executable(boot main.c)
 target_link_libraries(boot pico_stdlib)
 if (PICO_BOARD STREQUAL "rp2350b_board")
-  target_link_libraries(boot hardware_psram)
+  target_link_libraries(boot hardware_psram pico_rand)
   target_compile_definitions(boot PRIVATE PICO_AUTO_DETECT_PSRAM_SIZE=1)   # PSRAM が載っているかを確かめてから使う
 else()
   target_compile_definitions(boot PRIVATE PICO_FLASH_SIZE_BYTES=0x3f000)   # この後ろはデバイスツリーとカーネル

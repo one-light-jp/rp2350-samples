@@ -8,7 +8,9 @@
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/platform_device.h>
+#include <linux/random.h>
 #include <linux/sched.h>
 
 #define PAGE_LEN	256			/* 1 回に書ける大きさ */
@@ -20,6 +22,7 @@ struct rp2350_flash_ops {			/* 起動プログラム (boot/main.c) と同じ並�
 	void (*erase)(u32 ofs, u32 len);
 	void (*program)(u32 ofs, u32 len);	/* buf の中身を書く */
 	u8 *buf;				/* SRAM にある 256 バイト */
+	u32 seed[8];				/* 乱数の種 */
 };
 
 struct rp2350_flash {
@@ -126,3 +129,21 @@ static struct platform_driver rp2350_flash_driver = {
 	},
 };
 builtin_platform_driver(rp2350_flash_driver);
+
+/* 起動プログラムが乱数の回路から取った種を、カーネルの乱数に混ぜる。1 回だけ使い、消す */
+static int __init rp2350_seed(void)
+{
+	struct device_node *np = of_find_matching_node(NULL, rp2350_flash_match);
+	struct rp2350_flash_ops *ops;
+	struct resource t;
+
+	if (!np || of_address_to_resource(np, 1, &t))
+		return 0;
+	ops = (void *)t.start;
+	if (ops->magic == MAGIC) {
+		add_bootloader_randomness(ops->seed, sizeof(ops->seed));
+		memzero_explicit(ops->seed, sizeof(ops->seed));
+	}
+	return 0;
+}
+early_initcall(rp2350_seed);

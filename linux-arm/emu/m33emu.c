@@ -74,6 +74,7 @@ static u32 io_rd(u32 a) {
     case 0x40070000: { rxfull = 0; APB(0x4007003c) &= ~0x50u; return rxd; }
     case 0x40070018: return 0x80 | (rxfull ? 0 : 0x10);
     case 0x400d0000: return (APB(b) & ~2u) | 1 << 11 | (qh == qt) << 16;
+    case 0x400f0114: case 0x400f0118: case 0x400f011c: case 0x400f0120: case 0x400f0124: case 0x400f0128: return rand() ^ rand() << 16;   // 乱数の回路
     case 0x400d0008: return qh != qt ? qrx[qt++ & 63] : 0;
     case 0x40070040: return uart_ris() & APB(0x40070038);
     case 0x400b0024: case 0x400b0008: return us() >> 32;  case 0x400b0028: case 0x400b000c: return us();

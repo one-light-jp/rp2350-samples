@@ -1,8 +1,8 @@
 # romfs を作る。プログラムの中身は 4 KB の境目に置き、フラッシュから直接動かせるようにする
-#   python3 mkromfs.py <init.elf> <busybox> <一覧 (busybox.links)> <root フォルダー> <出力> [スタックの KB]
+#   python3 mkromfs.py <init.elf> <busybox> <一覧 (busybox.links)> <root フォルダー> <出力> [スタックの KB] [bin に入れる、ほかのプログラム...]
 import os, struct, sys
 init, busybox, links, root, out = sys.argv[1:6]
-LINK, DIR, REG, CHR, EXEC = 0, 1, 2, 5, 8
+LINK, DIR, REG, SYM, CHR, EXEC = 0, 1, 2, 3, 5, 8
 STACK = int(sys.argv[6] if len(sys.argv) > 6 else 8) << 10            # プログラム 1 つのスタックとヒープの初めの大きさ。もとは 128 KB か、リンカーの値
 
 def small_stack(b, STACK=STACK):         # ELF の PT_GNU_STACK に、スタックの大きさを書く
@@ -22,9 +22,11 @@ def put(path, node):
 for d in ('bin', 'sbin', 'etc', 'dev', 'proc', 'sys', 'tmp', 'data', 'root', 'usr'): tree[d] = {}
 put('bin/busybox', (REG | EXEC, 0, small_stack(open(busybox, 'rb').read())))
 put('sbin/init', (REG | EXEC, 0, small_stack(open(init, 'rb').read(), 4 << 10)))
+for f in sys.argv[7:]: put('bin/' + os.path.basename(f), (REG | EXEC, 0, small_stack(open(f, 'rb').read())))
+if 'micropython' in tree['bin']: put('bin/python', (SYM | EXEC, 0, b'micropython'))
 for l in open(links).read().split(): put(l, (LINK, 0, b''))      # 名前だけ増やす (ハードリンク)。シンボリックリンクだと、たどるたびに RAM を使う
 put('bin/sh', (LINK, 0, b''))
-for name, major, minor in (('console', 5, 1), ('tty', 5, 0), ('null', 1, 3), ('zero', 1, 5), ('kmsg', 1, 11), ('mem', 1, 1), ('ttyAMA0', 204, 64)): put('dev/' + name, (CHR, major << 16 | minor, b''))
+for name, major, minor in (('console', 5, 1), ('tty', 5, 0), ('null', 1, 3), ('zero', 1, 5), ('random', 1, 8), ('urandom', 1, 9), ('kmsg', 1, 11), ('mem', 1, 1), ('ttyAMA0', 204, 64)): put('dev/' + name, (CHR, major << 16 | minor, b''))
 for at, _, fs in os.walk(root):
     for f in fs:
         p = os.path.join(at, f); data = open(p, 'rb').read().replace(b'\r\n', b'\n')

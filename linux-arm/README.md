@@ -10,6 +10,7 @@ RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かしま�
 | 1 ファイルの上限 | 16 KB | 1 MB（`ulimit -f` で変えられる） |
 | 電源を切っても残るディスク | なし | `/data`、10.7 MB（フラッシュの中、JFFS2） |
 | パイプ | 2 つまで。失敗もある | 5 つで確認 |
+| Python | 入らない | MicroPython 1.22.2 |
 | 追加のコマンド | | `top`、`less`、`awk`、`tar`、`gzip` など |
 | LED（GP6、GP7）とボタン（GP16） | 使わない | `/sys/class/leds`、`/sys/class/gpio` |
 
@@ -77,8 +78,9 @@ picotool uf2 convert flash.bin -t bin linux-pico2.uf2 -t uf2 -o 0x10000000 --fam
 bash build.sh linux-6.15.tar.xz ~/linux-rp2350b rp2350b
 bash user/build.sh buildroot ~/linux-rp2350b
 bash user/busybox-rp2350b.sh ~/linux-rp2350b
+bash user/micropython.sh micropython-1.22.2.tar.xz ~/linux-rp2350b
 cd ~/linux-rp2350b
-python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64
+python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64 micropython
 ```
 
 ```sh
@@ -95,7 +97,7 @@ UF2 にするコマンドは同じです。
 |---|---|
 | 0x10000000 | 起動プログラムとデバイスツリー（256 KB） |
 | 0x10040000 | カーネル（3 MB まで。今は 1.4 MB） |
-| 0x10340000 | コマンドの romfs（2 MB まで。今は 346 KB） |
+| 0x10340000 | コマンドの romfs（2 MB まで。今は 646 KB） |
 | 0x10540000〜0x10FEFFFF | 読み書きできるディスク `/data`（10.7 MB） |
 | 0x10FF0000 | 予備（64 KB） |
 
@@ -103,6 +105,21 @@ UF2 にするコマンドは同じです。
 - 初めて起動したときは、ディスク全体を消します。30 秒ほど、動きがぎこちなくなります。途中で電源が切れても、次の起動で続きを行います。
 - 書いている間は、Linux 全体が止まります（目安は 256 バイトで 0.4 ミリ秒、64 KB の消去で 0.15 秒）。その間に UART へ 32 文字より多く届くと、こぼれます。手で打つ分には問題ない見込みです。
 - 頻繁に書く用途には向きません。フラッシュの寿命は、1 か所につき 10 万回ほどです。
+
+### Python
+
+[MicroPython](https://micropython.org/) を `python`（`micropython` も同じ）で起動できます。もとのファイルは https://micropython.org/resources/source/ から取ってください。
+
+```sh
+python                      # 対話。終わるときは Ctrl-D
+python /data/led.py         # ファイルを動かす
+python -X heapsize=1900K /data/big.py
+```
+
+- Python が使うメモリーは、初めは 1 MB です。`-X heapsize=` で 1900K ほどまで広げられます。それより大きいと、続いた場所が取れずに断られます。
+- LED とボタンは、`/sys/class/leds` と `/sys/class/gpio` のファイルを読み書きして使います。`machine.mem32` で、周辺回路のレジスターも読み書きできます。
+- スレッド、ネットワーク、`machine.Pin`、`rp2.PIO` はありません。NumPy などの、PC の Python 用のライブラリも使えません。
+- MMU がないので、`machine.mem32` ででたらめな番地に書くと、Linux ごと止まることがあります。
 
 ## 書き込み
 
@@ -126,6 +143,7 @@ printf 'uname -a\nfree\n' > in.txt
 | `kernel/timer-rp2350.c` | 時計のドライバー（TIMER0） |
 | `kernel/pico2.dts`、`pico2.config` | デバイスツリーとカーネルの設定 |
 | `kernel/rp2350b.dts`、`rp2350b.config` | RP2350Bボード用。設定は、Pico 2 と違う所だけ |
+| `user/micropython.sh`、`user/micropython/` | MicroPython の作り方と設定（RP2350Bボード用） |
 | `kernel/mtd-rp2350.c` | フラッシュを読み書きするドライバー（RP2350Bボード用） |
 | `user/busybox-rp2350b.sh`、`.config` | RP2350Bボード用の BusyBox |
 | `kernel/shrink.sh` | SRAM に収めるための、カーネルの変更 |
@@ -139,6 +157,8 @@ printf 'uname -a\nfree\n' > in.txt
 - **割り込みの優先度**: Pico SDK は、起動時に全部の割り込みを 0x80 にします。Linux 6.15 の NVIC ドライバーは、これを 0 に戻す書き込みの番地が 0x100 ずれています。そのままだと時計の割り込みが受けられず、`Calibrating delay loop` の手前で止まります。起動プログラムで 0 に戻しています。
 - **排他の命令**: Pico SDK は、LDREX/STREX の判定を CPU の外の回路に任せる設定（`ACTLR.EXTEXCLALL`）を入れます。この回路は SRAM しか見ていないので、PSRAM では STREX がいつも失敗し、Linux が止まります。起動プログラムで消しています。CPU の中のレジスターには `hw_clear_bits` が効かないので、ふつうの読み書きで消します。
 - **フラッシュの書き込み**: 書いている間は、フラッシュ（カーネル）も PSRAM（スタックとデータ）も読めません。`boot/main.c` が SRAM に残した関数と作業場所を使い、割り込みを止めて書きます。Linux はコプロセッサーを全部止めて動かすので、ブート ROM の関数が使う RCP だけ、その間は有効にします。コア 1 を使うときも、書いている間はフラッシュと PSRAM に触れられません。
+- **乱数**: 種がないと、カーネルの乱数が使えるまで 3 分近くかかりました（模擬実行での値）。起動プログラムが RP2350 の乱数の回路から種を取り、`mtd-rp2350.c` がカーネルへ渡します（RP2350Bボードだけ）。
+- **MicroPython の例外**: 1.22.2 の機械語の例外処理は、GCC 14 の最適化で「戻り先を 1 つ戻す」行が消え、止まります。`MICROPY_NLR_SETJMP` を使います。
 - **メモリー（Pico 2）**: 元の設定では、途中で SRAM が足りなくなります。ページの管理表、per-CPU の領域、非常用の空き、スレッドのスタックなどを小さくしました。変えた所と理由は `kernel/shrink.sh` にあります。
 - **静的リンク**: FDPIC の GCC 14.3 は、`-static` でもリンカーに `-pie` を渡します。そのままだと動的リンカーを探しに行き、起動できません。`-Wl,-no-pie` で打ち消しています。
 - **C ライブラリーのバッファー**: uClibc-ng の標準入出力のバッファーは 4 KB が 2 本で、プログラムごとに 8 KB 使います。512 バイトにしました。
