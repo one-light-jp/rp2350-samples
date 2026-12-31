@@ -17,8 +17,9 @@ int main(void) {
   struct sysinfo s; sysinfo(&s);
   int big = s.totalram * s.mem_unit > 1 << 20;  // RP2350Bボード (PSRAM あり)
   mount("ramfs", "/tmp", "ramfs", 0, 0);
-  // /tmp は RAM の上にある。大きいファイルで RAM を使い切ると rm も動かなくなるので、1 つ 16 KB (PSRAM があれば 1 MB) までにする
-  struct rlimit lim; lim.rlim_cur = lim.rlim_max = big ? 1 << 20 : 16384; setrlimit(RLIMIT_FSIZE, &lim);
+  // /tmp は RAM の上にある。大きいファイルで RAM を使い切ると rm も動かなくなるので、1 つ 16 KB (PSRAM があれば 1 MB。ulimit -f で変えられる) までにする
+  struct rlimit lim; lim.rlim_cur = big ? 1 << 20 : 16384; lim.rlim_max = big ? RLIM_INFINITY : 16384; setrlimit(RLIMIT_FSIZE, &lim);
+  mount("mtd:data", "/data", "jffs2", MS_NOATIME, 0);   // フラッシュのディスク。Pico 2 にはないので、失敗してよい
   usleep(300000);                              // 起動の文字が出終わるのを待つ
   for (;;) {
     int p = vfork();

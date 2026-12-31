@@ -6,6 +6,7 @@
 #include "hardware/sync.h"
 #include "hardware/uart.h"
 #if PICO_PSRAM_SIZE_BYTES
+#include "hardware/flash.h"
 #include "hardware/psram.h"
 
 #define PSRAM_RAW 0x15000000u           // キャッシュを通さない PSRAM の番地
@@ -19,6 +20,31 @@ static bool psram_test(void) {
   for (uint32_t i = 1; i < n; i <<= 1) if (p[i] != ~i * 0x01010101u) return false;
   return p[0] == 0x5a5aa5a5;
 }
+
+// Linux がフラッシュに書くときに呼ぶ関数。書いている間は、フラッシュも PSRAM も読めないので、
+// プログラム、スタック、書くデータを全部 SRAM に置く。Linux は SRAM を使わないので、起動した後も残っている
+static uint8_t flash_buf[FLASH_PAGE_SIZE];
+static uint64_t __used flash_stack[256];     // 2 KB
+
+static void __used __no_inline_not_in_flash_func(flash_work)(uint32_t ofs, uint32_t len, bool program) {
+  uint32_t cp = m33_hw->cpacr;
+  m33_hw->cpacr = cp | 3u << 14;        // ブート ROM の関数は、コプロセッサー 7 (RCP) を使う
+  __dsb(); __isb();
+  if (program) flash_range_program(ofs, flash_buf, len); else flash_range_erase(ofs, len);
+  m33_hw->cpacr = cp;
+  __dsb(); __isb();
+}
+
+// スタックを SRAM へ切り替えてから、上の関数を呼ぶ。割り込みは、Linux が止めておく
+#define FLASH_ENTRY(name, program) static void __attribute__((naked)) __no_inline_not_in_flash_func(name)(uint32_t ofs, uint32_t len) { \
+  pico_default_asm_volatile("push {r4, lr}\n mov r4, sp\n ldr r3, =flash_stack + 2048\n mov sp, r3\n movs r2, #" #program "\n" \
+                            "bl flash_work\n mov sp, r4\n pop {r4, pc}\n .ltorg\n"); }
+FLASH_ENTRY(flash_erase_entry, 0)
+FLASH_ENTRY(flash_program_entry, 1)
+
+// Linux のドライバー (kernel/mtd-rp2350.c) が読む表。SRAM の 0x20080000 に置く
+struct flash_ops { uint32_t magic; void (*erase)(uint32_t, uint32_t), (*program)(uint32_t, uint32_t); uint8_t *buf; };
+static struct flash_ops __used __attribute__((section(".scratch_x.flash_ops"))) flash_ops = {0x31574c46, flash_erase_entry, flash_program_entry, flash_buf};
 #endif
 
 #define DTB_ADDR     0x1003f000u
@@ -42,6 +68,7 @@ int main(void) {
     while (true) tight_loop_contents();
   }
   uart_puts(uart0, "PSRAM 8 MB OK\r\n");
+  pico_default_asm_volatile("" :: "r" (&flash_ops));   // 使うのは Linux なので、ここで触れておかないと、リンカーに捨てられる
   gpio_init(6); gpio_init(7);           // LED。Linux はピンの設定を変えないので、ここで用意する
   gpio_init(16); gpio_pull_up(16);      // ボタン
 #endif

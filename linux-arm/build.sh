@@ -9,8 +9,14 @@ if [ ! -d linux-6.15 ]; then
   sed -i '0,/^config ARCH_MMAP_RND_BITS_MIN/s//config ARCH_RP2350\n\tbool "Raspberry Pi RP2350 (Cortex-M33)"\n\tdepends on ARM_SINGLE_ARMV7M\n\tselect ARM_AMBA\n\tselect CLKSRC_MMIO\n\tselect TIMER_OF\n\n&/' linux-6.15/arch/arm/Kconfig
   grep -q '^config ARCH_RP2350' linux-6.15/arch/arm/Kconfig
 fi
+if ! grep -q MTD_RP2350 linux-6.15/drivers/mtd/devices/Makefile; then
+  echo 'obj-$(CONFIG_MTD_RP2350)	+= mtd-rp2350.o' >> linux-6.15/drivers/mtd/devices/Makefile
+  sed -i '0,/^config MTD_SLRAM/s//config MTD_RP2350\n\tbool "RP2350 flash (read and write)"\n\tdepends on ARCH_RP2350\n\n&/' linux-6.15/drivers/mtd/devices/Kconfig
+  grep -q '^config MTD_RP2350' linux-6.15/drivers/mtd/devices/Kconfig
+fi
 [ $B != pico2 ] || (cd linux-6.15 && tr -d '\r' < "$H/kernel/shrink.sh" | bash)      # SRAM に収める変更は、Pico 2 だけ
 tr -d '\r' < "$H/kernel/timer-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/clocksource/timer-rp2350.c || cp t.c linux-6.15/drivers/clocksource/timer-rp2350.c
+tr -d '\r' < "$H/kernel/mtd-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/mtd/devices/mtd-rp2350.c || cp t.c linux-6.15/drivers/mtd/devices/mtd-rp2350.c
 tr -d '\r' < "$H/kernel/pico2.config" > config
 if [ $B != pico2 ]; then                             # 違う所だけを置き換える
   tr -d '\r' < "$H/kernel/$B.config" > add

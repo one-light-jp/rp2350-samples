@@ -19,6 +19,7 @@ static u32 alarm_[4], armed, tintr, tinte; static const char *in; static u32 rxd
 static u32 hist[64], hp; static int trace_faults;
 #define APB(a) apb[((a) - 0x40000000u) >> 2]
 static u32 gpio_out, gpio_oe, blink[2]; static int psram_id, psram_on, qcmd, qn, qh, qt; static u8 qrx[64];
+static int noxip, flushed; static u32 nerase, nprog;      // フラッシュの書き込み中で、読めない。消去した 64 KB の数、書いたページの数
 static void dump(void) {
   fprintf(stderr, "\nirq en=%08x/%08x pend=%08x/%08x act=%08x/%08x prio0=%02x sysact=%08x shpr=%08x,%08x,%08x basepri=%02x 時計 armed=%x alarm=%u intr=%x inte=%x", en[0], en[1], pend[0], pend[1], act[0], act[1], prio[0], sysact, shpr[0], shpr[1], shpr[2], basepri, armed, alarm_[0], tintr, tinte);
   fprintf(stderr, "\npc=%08x ipsr=%u control=%u primask=%u it=%02x cfsr=%08x bfar=%08x\n", ipc, ipsr, control, primask, itstate, cfsr, bfar);
@@ -33,6 +34,7 @@ static u32 uart_ris(void) { return APB(0x4007003c); }
 
 static u32 *memp(u32 a, int n, int wr) {
   if (a - 0x20000000u <= SRAM_SZ - n) return (u32 *)(sram + (a - 0x20000000u));
+  if (noxip && (a & ~0x04000000u) - 0x10000000u < 0x2000000u) die("フラッシュの書き込み中に、フラッシュか PSRAM を使った", a);
   if ((a & ~0x04000000u) - 0x10000000u <= FLASH_SZ - n && !wr) return (u32 *)(flash + (a & (FLASH_SZ - 1)));
   if (psram_on && (a & ~0x04000000u) - 0x11000000u <= PSRAM_SZ - n && (!wr || APB(0x400c8000) >> 11 & 1)) return (u32 *)(psram + (a & (PSRAM_SZ - 1)));   // 0x15000000 からは、キャッシュなしの番地
   if (a <= sizeof rom - n && !wr) return (u32 *)(rom + a);
@@ -117,6 +119,7 @@ static void io_wr(u32 a, u32 v, int n) {
   if (n == 1) v = (v & 255) * 0x01010101u; else if (n == 2) v = (v & 0xffff) * 0x10001u;           // 狭い書き込みは、全部の位置に写る
   if (b != 0x40070000 && k) { u32 o = (b & ~0xffu) == 0x400b0000u ? io_rd(b) : APB(b); v = k == 1 ? o ^ v : k == 2 ? o | v : o & ~v; }
   switch (b) {
+    case 0x400e0ffc: if (!flushed) die("CS を戻す前に XIP へ戻した", b); noxip = 0; return;       // 下のブート RAM のプログラムが書く
     case 0x40070000:
       if (!(APB(0x40070030) & 1)) die("UART が動いていない", b);
       if ((APB(0x40028004) & 31) != 2 || APB(0x40038004) & 0x180) die("GP0 が UART の出力になっていない", APB(0x40028004));
@@ -145,6 +148,30 @@ static u32 exrd(u32 a, int n) {                       // 排他の読み込み�
   excl = 1; return rd(a, n);
 }
 static void wr(u32 a, u32 v, int n) { u8 *p = (u8 *)memp(a, n, 1); if (p) memcpy(p, &v, n); else io_wr(a, v, n); }
+
+// ---- ブート ROM の、フラッシュの関数。0x130 から 2 バイトおきに置く
+static const char romfn[6][3] = {"IF", "EX", "RE", "RP", "FC", "CX"};
+static void save(void) { FILE *f; if (getenv("SAVE") && (f = fopen(getenv("SAVE"), "wb"))) fwrite(flash, 1, FLASH_SZ, f), fclose(f); }   // 電源を切った後のフラッシュ
+static void romflash(int k) {
+  u32 a = r[0], n = r[k == 2 ? 1 : 2];
+  if (!(cpacr >> 14 & 3)) die("ROM の関数が使う RCP が、止められている", k);
+  if (k == 1) noxip = 1, flushed = 0, psram_on = 0, qn = 0;                  // PSRAM も 1 ビットの動作に戻る
+  if (k == 4) flushed = 1;
+  if (k == 5) noxip = 0;
+  if (k != 2 && k != 3) return;
+  if (!noxip || !primask) die("フラッシュを書く準備ができていない", a);
+  if (a + n > FLASH_SZ || !n || (a | n) & (k == 2 ? 4095 : 255)) die("フラッシュの書く場所がおかしい", a);
+  static int ops, ers; int cutat = getenv("CUT") ? atoi(getenv("CUT")) : 0;
+  ops++; ers += k == 2;
+  if (cutat > 0 ? ops == cutat : k == 2 && ers == -cutat) {   // CUT=n: n 回目の書き込みか消去の途中で、電源が切れる。負の数なら、n 回目の消去
+    srand(abs(cutat)); for (u32 i = 0; i < n; i++) if (k == 2) flash[a + i] |= rand() % 4 ? rand() : 255; else if (i < n / 2) flash[a + i] &= rd(r[1] + i, 1);
+    save(); fprintf(stderr, "\n[emu] %s の途中で電源を切りました: %06x\n", k == 2 ? "消去" : "書き込み", a); exit(0);
+  }
+  u32 t0 = us();
+  if (k == 2) { memset(flash + a, 255, n); nerase += n >> 16; cyc += (u64)(n >> 16) * 150000 * MHZ + (u64)(n >> 12 & 15) * 45000 * MHZ; }   // 64 KB で 150 ms、4 KB で 45 ms
+  else { for (u32 i = 0; i < n; i++) flash[a + i] &= rd(r[1] + i, 1); nprog += n >> 8; cyc += (u64)(n >> 8) * 400 * MHZ; }               // 1 ページ 0.4 ms。1 を 0 にするだけ
+  for (int i = 0; i < 4; i++) if (armed >> i & 1 && alarm_[i] - t0 <= us() - t0) tintr |= 1u << i, armed &= ~(1u << i);   // 待っている間も時計は動き、鳴った印が残る
+}
 
 // ---- 例外
 static int exprio(int e) { return e == 2 ? -2 : e == 3 ? -1 : e < 16 ? ((u8 *)shpr)[e - 4] & 0xf0 : prio[e - 16] & 0xf0; }
@@ -391,14 +418,15 @@ int main(int ac, char **av) {
   double lim = ac > 2 ? atof(av[2]) : 10; if (ac > 3) { static char buf[65536]; f = fopen(av[3], "rb"); if (f) buf[fread(buf, 1, 65535, f)] = 0, fclose(f), in = buf; }
   // ブート ROM: 関数の表を引くと「0 を返すだけの関数」が出る
   u16 z[] = {0x2000, 0x4770, 0xa000 | 0, 0x4770}; memcpy(rom + 0x100, z, 4); u16 g[] = {0x4800, 0x4770}; memcpy(rom + 0x110, g, 4); u32 q = 0x101; memcpy(rom + 0x114, &q, 4);
-  APB(0x400e0000) = 0x4770;                             // ブート ROM が RAM に残す、フラッシュの準備のプログラム。戻るだけにする
+  APB(0x400e0000) = 0x601b4b01; APB(0x400e0004) = 0xbf004770; APB(0x400e0008) = 0x400e0ffc;   // ブート ROM が RAM に残す、XIP へ戻すプログラム。ldr r3, =0x400e0ffc; str r3, [r3]; bx lr
+  for (int i = 0; i < 6; i++) { u16 b = 0x4770; memcpy(rom + 0x130 + i * 2, &b, 2); }
   q = 0x400e0100; memcpy(rom + 0x120, &q, 4);          // フラッシュの情報 (FD) の置き場所
   u16 h = 0x111; memcpy(rom + 0x16, &h, 2); memcpy(rom + 0x18, &h, 2); rom[0x10] = 'M'; rom[0x11] = 'u'; rom[0x12] = 2; rom[0x13] = 2;
   APB(0x40020000) = 0x1fffffff & ~(1u << 6 | 1u << 9); for (int i = 0; i < 48; i++) APB(0x40028004 + i * 8) = 31, APB(0x40038004 + i * 4) = 0x116;
   APB(0x40050004) = APB(0x40058004) = 0x2d; APB(0x40000000) = 0x20004927;  // CHIP_ID
   vtor = 0x10000000; memcpy(&r[13], flash, 4); memcpy(&r[15], flash + 4, 4); r[15] &= ~1u; sp_[0] = r[13]; r[14] = ~0u;   // vector が先頭にある前提
   actlr = 1u << 29; u64 end = lim * MHZ * 1e6;         // EXTEXCLALL が立った状態から始め、消し忘れを見つける
-  u32 romcode = 0;
+  u32 romcode = 0; cpacr = 3u << 14;                    // ブート ROM は、RCP (コプロセッサー 7) を使える状態で終わる
   while (cyc < end) {
     if (!(cyc & 31) || sleeping) {
       tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; continue; }
@@ -410,6 +438,8 @@ int main(int ac, char **av) {
     }
     if (r[15] == 0x112 && r[0] == 0x101 && romcode == 0x4446) r[0] = 0x120;   // 表の「FD」
     if (r[15] == 0x110) romcode = r[0];
+    if (r[15] == 0x112 && r[0] == 0x101) for (int k = 0; k < 6; k++) if (romcode == (romfn[k][0] | romfn[k][1] << 8)) r[0] = 0x131 + k * 2;
+    if (r[15] - 0x130u < 12) romflash((r[15] - 0x130) / 2);
     ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
     u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
     npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
@@ -422,5 +452,7 @@ int main(int ac, char **av) {
     } else r[15] = npc;
     cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
   }
-  fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (blink[0] | blink[1]) fprintf(stderr, "。LED の点灯: GP6 %u 回、GP7 %u 回", blink[0], blink[1]); if (getenv("DUMP")) dump(); return 0;
+  fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (blink[0] | blink[1]) fprintf(stderr, "。LED の点灯: GP6 %u 回、GP7 %u 回", blink[0], blink[1]); if (nerase | nprog) fprintf(stderr, "。フラッシュ: 消去 %u ブロック、書き込み %u ページ", nerase, nprog);
+  save();
+  if (getenv("DUMP")) dump(); return 0;
 }

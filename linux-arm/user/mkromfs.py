@@ -19,7 +19,7 @@ def put(path, node):
     *ds, name = path.strip('/').split('/')
     for x in ds: d = d.setdefault(x, {})
     d[name] = node
-for d in ('bin', 'sbin', 'etc', 'dev', 'proc', 'sys', 'tmp', 'root', 'usr'): tree[d] = {}
+for d in ('bin', 'sbin', 'etc', 'dev', 'proc', 'sys', 'tmp', 'data', 'root', 'usr'): tree[d] = {}
 put('bin/busybox', (REG | EXEC, 0, small_stack(open(busybox, 'rb').read())))
 put('sbin/init', (REG | EXEC, 0, small_stack(open(init, 'rb').read(), 4 << 10)))
 for l in open(links).read().split(): put(l, (LINK, 0, b''))      # 名前だけ増やす (ハードリンク)。シンボリックリンクだと、たどるたびに RAM を使う

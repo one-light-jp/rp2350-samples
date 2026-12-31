@@ -36,11 +36,16 @@
 		arm,num-irq-priority-bits = <4>;
 	};
 
-	rootfs: flash@10240000 {		/* romfs 6 MB。その後ろの 7 MB ほどは空き */
+	rootfs: flash@10340000 {		/* コマンドの romfs。2 MB まで */
 		compatible = "mtd-rom";
-		reg = <0x10240000 0x600000>;
+		reg = <0x10340000 0x200000>;
 		bank-width = <4>;
 		read-only;
+	};
+
+	data: flash@14540000 {		/* 読み書きできるディスク。キャッシュを通さない番地。2 つ目は、起動プログラムが置いた関数の表 */
+		compatible = "raspberrypi,rp2350-flash";
+		reg = <0x14540000 0xab0000>, <0x20080000 0x10>;
 	};
 
 	soc {
