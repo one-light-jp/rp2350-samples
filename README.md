@@ -30,6 +30,7 @@
 | [`pio/ir/`](pio/ir) | 赤外線リモコンの送受信 | [ページ](https://www.one-light.jp/product/rp2350b/pio/ir/) |
 | [`pio/stepper/`](pio/stepper) | ステッピングモーターを回す | [ページ](https://www.one-light.jp/product/rp2350b/pio/stepper/) |
 | [`pio/ether/`](pio/ether) | LAN につなぐ（100 Mbps イーサネット、LAN8720A） | [ページ](https://www.one-light.jp/product/rp2350b/pio/ether/) |
+| [`pio/hsusb/`](pio/hsusb) | 高速 USB デバイス（480 Mbps、FT232H、FT1248 モード） | [ページ](https://www.one-light.jp/product/rp2350b/pio/hsusb/) |
 
 ## 2 コア
 

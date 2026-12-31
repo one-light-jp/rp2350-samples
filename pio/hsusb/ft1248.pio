@@ -1,0 +1,47 @@
+; FT1248: FT232H と 8 ビットずつやりとりする。クロックはこちらが出す
+; 1 バイトは 6 サイクル。150 MHz なら SCLK は 25 MHz で、毎秒 25 メガバイト
+; データは SCLK が上がるときに変え、下がった後に返事 (MISO) を見る
+
+.program ft1248_write
+.side_set 2                         ; ビット 0 = SCLK、ビット 1 = SS_n (0 で選ぶ)
+    out x, 8            side 2      ; 最初の 1 バイトが来るまで待つ
+command:
+    mov pins, null      side 0 [2]  ; FT232H を選ぶ。線はまだ放しておく
+    mov pindirs, ~null  side 1 [2]  ; 命令 0x00 = 書く
+    nop                 side 0 [2]
+    mov pindirs, null   side 1 [2]  ; 向きを変えるための 1 回
+    mov pindirs, ~null  side 0
+    jmp pin full        side 0 [1]  ; MISO が 1 なら、空きがない
+.wrap_target
+    mov pins, x         side 1 [2]  ; 1 バイト出す
+    nop                 side 0      ; FT232H が読む
+    jmp pin full        side 0      ; MISO が 1 なら、受け取られなかった
+    out x, 8            side 0      ; 次の 1 バイト。なければ、クロックを止めて待つ
+.wrap
+full:                               ; x に残っている同じバイトを、もう一度送る
+    mov pindirs, null   side 2 [7]
+    jmp command         side 2 [7]
+
+.program ft1248_read
+.side_set 2
+    out x, 32           side 2      ; 読む数 - 1
+    out pins, 8         side 0 [2]  ; 命令 0x40 = 読む
+    mov pindirs, ~null  side 1 [2]
+    nop                 side 0 [2]
+    mov pindirs, null   side 1 [2]  ; ここから先は、FT232H が線を使う
+    nop                 side 0
+    jmp pin stop        side 0      ; MISO が 1 なら、空っぽ
+    jmp first           side 0
+more:
+    nop                 side 0
+    jmp pin stop        side 0      ; MISO が 1 なら、もうない
+    in pins, 8          side 0
+first:
+    jmp x-- more        side 1 [2]
+    nop                 side 0
+    jmp pin stop        side 0      ; 最後の 1 バイト
+    in pins, 8          side 0
+stop:
+    nop                 side 2
+public done:
+    jmp done            side 2
