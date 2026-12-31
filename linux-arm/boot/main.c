@@ -51,7 +51,10 @@ static struct flash_ops __used __attribute__((section(".scratch_x.flash_ops"))) 
 #define DTB_ADDR     0x1003f000u
 #define KERNEL_ADDR  0x10040000u        // カーネルは、フラッシュに置いたまま動かす
 
+extern char __bss_end__[];
+
 int main(void) {
+  hard_assert(__bss_end__ <= (char *)0x20008000);       // この後ろは、Linux とコア 1 が使う
   // クロックと 1 us の刻みは、main より前に Pico SDK が用意している
   uart_init(uart0, 115200);
   gpio_set_function(0, UART_FUNCSEL_NUM(uart0, 0));

@@ -1,6 +1,6 @@
 // Pico 2 と RP2350Bボード (RP2350、Arm) の模擬実行。起動プログラムと Linux の確認に使う分だけを作ってある
 //   gcc -O2 -o m33emu m33emu.c && ./m33emu flash.bin [秒] [PC へ送る文字のファイル]
-// 1 命令 = 1 サイクル (150 MHz) として数える。速さの測定には使えない。コア 0 だけ
+// 1 命令 = 1 サイクル (150 MHz) として数える。速さの測定には使えない。コア 1 は、Linux が起こしたときだけ動く
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,13 +27,27 @@ static void dump(void) {
   fprintf(stderr, "msp=%08x psp=%08x 直前:", sp_[0], sp_[1]); for (int i = 12; i; i--) fprintf(stderr, " %08x", hist[(hp - i) & 63]); fputc('\n', stderr);
 }
 static void die(const char *m, u32 v) { fflush(stdout); fprintf(stderr, "\n[emu] 止まりました: %s %08x (%.3f 秒)", m, v, cyc / (MHZ * 1e6)); dump(); exit(1); }
+// ---- 2 つのコア。下の変数はいつも「今のコア」の物で、切り替えるときに入れ替える
+#define CORE(X) X(r) X(sp_) X(primask) X(basepri) X(faultmask) X(control) X(N) X(Z) X(C) X(V) X(itstate) X(ipsr) X(vtor) X(shcsr) X(shpr) X(cpacr) X(ccr) X(actlr) X(cfsr) X(bfar) X(fpccr) \
+  X(en) X(pend) X(act) X(syspend) X(sysact) X(prio) X(syst_csr) X(syst_rvr) X(syst_cvr) X(ipc) X(npc) X(fault_ex) X(excl) X(sleeping)
+static u32 npc, fault_ex;                              // 次の命令の番地。命令の途中で起きた例外の番号
+#define FIELD(v) __typeof__(v) v;
+static struct { CORE(FIELD) } other;                   // 止まっている方のコア
+static int cur, c1on, c1boot, c1seq; static u32 c1cmd[6], fifo[2][8], nfifo[2], bell[2]; static u64 c1cyc;
+static u32 alarm1[4], armed1, tintr1, tinte1;           // TIMER1 は、コア 1 が使う
+static void swapcore(void) {
+#define SWAP(v) { __typeof__(v) t_; memcpy(&t_, &v, sizeof v); memcpy(&v, &other.v, sizeof v); memcpy(&other.v, &t_, sizeof v); }
+  CORE(SWAP) excl = other.excl = 0; cur ^= 1;
+}
+static void step(void); static void run1(void);
+#include "pio.h"
 #define SPI (control >> 1 & 1 & !ipsr)
-static u32 fault_ex;                                   // 命令の途中で起きた例外の番号
 static u64 us(void) { return cyc / MHZ; }
 static u32 uart_ris(void) { return APB(0x4007003c); }
 
 static u32 *memp(u32 a, int n, int wr) {
   if (a - 0x20000000u <= SRAM_SZ - n) return (u32 *)(sram + (a - 0x20000000u));
+  if (cur && (a & ~0x04000000u) - 0x10000000u < 0x2000000u) die("コア 1 が、フラッシュか PSRAM を使った", a);
   if (noxip && (a & ~0x04000000u) - 0x10000000u < 0x2000000u) die("フラッシュの書き込み中に、フラッシュか PSRAM を使った", a);
   if ((a & ~0x04000000u) - 0x10000000u <= FLASH_SZ - n && !wr) return (u32 *)(flash + (a & (FLASH_SZ - 1)));
   if (psram_on && (a & ~0x04000000u) - 0x11000000u <= PSRAM_SZ - n && (!wr || APB(0x400c8000) >> 11 & 1)) return (u32 *)(psram + (a & (PSRAM_SZ - 1)));   // 0x15000000 からは、キャッシュなしの番地
@@ -59,6 +73,13 @@ static u32 io_rd(u32 a) {
     case 0xe000ed78: return 0x09000003;  case 0xe000ed7c: return 0;  case 0xe000ed90: return 8 << 8;  case 0xe000ef34: return fpccr;
     default: if (b - 0xe000e400u < 64) { u32 v; memcpy(&v, prio + (b - 0xe000e400u), 4); return v; } return 0;
   }
+  if (b == 0xd0000000) return cur;
+  if (b == 0xd0000050) return 2 | !!nfifo[cur];
+  if (b == 0xd0000058) { u32 v = fifo[cur][0]; if (nfifo[cur]) memmove(fifo[cur], fifo[cur] + 1, 28), nfifo[cur]--; return v; }
+  if (b == 0xd0000180 || b == 0xd0000184) return bell[!cur];
+  if (b == 0xd0000188 || b == 0xd000018c) return bell[cur];
+  if (b >= 0x50200000u && b < 0x50500000u) return piord(b);
+  if ((b & ~0xfffu) == 0x400b8000u) switch (b & 0xfff) { case 0x28: case 0xc: return us(); case 0x24: case 8: return us() >> 32; case 0x20: return armed1; case 0x3c: return tintr1; case 0x40: return tinte1; case 0x44: return tintr1 & tinte1; default: return (b & 0xfff) - 0x10 < 16 ? alarm1[(b >> 2) & 3] : 0; }
   if (b == 0xd0000004) return gpio_out | 1u << 16;       // ボタン (GP16) は、押していない
   if (b == 0xd0000010) return gpio_out;
   if (b == 0xd0000030) return gpio_oe;
@@ -103,6 +124,16 @@ static void io_wr(u32 a, u32 v, int n) {
     return;
   }
   if (b >= 0x18000000u && b < 0x1c000000u) return;     // キャッシュの掃除。まねしていないので、何もしない
+  if (b == 0xd0000054) {
+    if (!cur && c1boot) {                              // コア 1 は、ブート ROM の中で待っている。受け取った数を、そのまま返す
+      c1cmd[c1seq] = v; c1seq = c1seq > 2 || v == (c1seq == 2) ? c1seq + 1 : 0; if (nfifo[0] < 8) fifo[0][nfifo[0]++] = v;
+      if (c1seq == 6) { memset(&other, 0, sizeof other); other.vtor = c1cmd[3]; other.r[13] = other.sp_[0] = c1cmd[4]; other.r[15] = c1cmd[5] & ~1u; other.r[14] = ~0u; other.ccr = 0x201; other.cpacr = 3u << 14; other.actlr = 1u << 29; c1boot = 0; c1on = 1; c1cyc = cyc; }
+    } else if (nfifo[!cur] < 8) fifo[!cur][nfifo[!cur]++] = v;
+    return;
+  }
+  if (b == 0xd0000180) { bell[!cur] |= v; return; }  if (b == 0xd0000184) { bell[!cur] &= ~v; return; }
+  if (b == 0xd0000188) { bell[cur] |= v; return; }  if (b == 0xd000018c) { bell[cur] &= ~v; return; }
+  if (b >= 0x50200000u && b < 0x50500000u) { piowr(b, v); return; }
   if (b >= 0xd0000000u && b < 0xd0040000u) {
     u32 o = gpio_out; switch (b) {
       case 0xd0000010: gpio_out = v; break;  case 0xd0000018: gpio_out |= v; break;  case 0xd0000020: gpio_out &= ~v; break;  case 0xd0000028: gpio_out ^= v; break;
@@ -120,6 +151,12 @@ static void io_wr(u32 a, u32 v, int n) {
   if (n == 1) v = (v & 255) * 0x01010101u; else if (n == 2) v = (v & 0xffff) * 0x10001u;           // 狭い書き込みは、全部の位置に写る
   if (b != 0x40070000 && k) { u32 o = (b & ~0xffu) == 0x400b0000u ? io_rd(b) : APB(b); v = k == 1 ? o ^ v : k == 2 ? o | v : o & ~v; }
   switch (b) {
+    case 0x40018004:                                   // PSM: コア 1 の電源
+      if (v >> 24 & 1) c1on = c1boot = 0, nfifo[0] = nfifo[1] = 0; else if (APB(b) >> 24 & 1) c1boot = 1, c1seq = 0, fifo[0][0] = 0, nfifo[0] = 1;
+      break;
+    case 0x40020000: for (int i = 0; i < 3; i++) if (v >> (11 + i) & 1) piorun(cyc), memset(&pio[i], 0, sizeof pio[i]); break;
+    case 0x400b8010: case 0x400b8014: case 0x400b8018: case 0x400b801c: alarm1[b >> 2 & 3] = v; armed1 |= 1u << (b >> 2 & 3); return;
+    case 0x400b8020: armed1 &= ~v; return;  case 0x400b803c: tintr1 &= ~v; return;  case 0x400b8040: tinte1 = v; return;
     case 0x400e0ffc: if (!flushed) die("CS を戻す前に XIP へ戻した", b); noxip = 0; return;       // 下のブート RAM のプログラムが書く
     case 0x40070000:
       if (!(APB(0x40070030) & 1)) die("UART が動いていない", b);
@@ -172,6 +209,7 @@ static void romflash(int k) {
   if (k == 2) { memset(flash + a, 255, n); nerase += n >> 16; cyc += (u64)(n >> 16) * 150000 * MHZ + (u64)(n >> 12 & 15) * 45000 * MHZ; }   // 64 KB で 150 ms、4 KB で 45 ms
   else { for (u32 i = 0; i < n; i++) flash[a + i] &= rd(r[1] + i, 1); nprog += n >> 8; cyc += (u64)(n >> 8) * 400 * MHZ; }               // 1 ページ 0.4 ms。1 を 0 にするだけ
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && alarm_[i] - t0 <= us() - t0) tintr |= 1u << i, armed &= ~(1u << i);   // 待っている間も時計は動き、鳴った印が残る
+  run1();                                              // その間も、コア 1 は動いている
 }
 
 // ---- 例外
@@ -212,7 +250,8 @@ static int pickirq(void) {
   return best && bp < (basepri || primask || faultmask || ipsr ? curprio() : 256) ? best : 0;
 }
 static void tick(void) {                               // まとめて進める周辺回路
-  u32 t = us();
+  u32 t = us(); if (bell[cur]) pend[0] |= 1u << 26;
+  if (cur) { for (int i = 0; i < 4; i++) { if (armed1 >> i & 1 && (s32)(t - alarm1[i]) >= 0 && t - alarm1[i] < 1000) tintr1 |= 1u << i, armed1 &= ~(1u << i); if ((tintr1 & tinte1) >> i & 1) pend[0] |= 1u << (4 + i); } return; }
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && (s32)(t - alarm_[i]) >= 0 && t - alarm_[i] < 100000) tintr |= 1u << i, armed &= ~(1u << i);
   for (int i = 0; i < 4; i++) if ((tintr & tinte) >> i & 1) pend[0] |= 1u << i;
   if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { if (*in == 1) { in++; rxnext = cyc + MHZ * 500000ull; return; }   // 文字 0x01 は、0.5 秒待つ印
@@ -243,7 +282,6 @@ static int cond(int c) {
   int t; switch (c >> 1) { case 0: t = Z; break; case 1: t = C; break; case 2: t = N; break; case 3: t = V; break; case 4: t = C && !Z; break; case 5: t = N == V; break; case 6: t = N == V && !Z; break; default: return 1; }
   return t ^ (c & 1);
 }
-static u32 npc;
 static void bx(u32 a) { if (a >= 0xffffff00u && ipsr) { leave(a); npc = r[15]; return; } if (!(a & 1)) die("Arm 状態への分岐", a); npc = a & ~1u; }
 static void setr(int d, u32 v) { if (d == 15) bx(v | 1); else r[d] = d == 13 ? v & ~3u : v; }
 static void ldr15(int d, u32 v) { if (d == 15) bx(v); else r[d] = v; }
@@ -412,6 +450,41 @@ static void t32(u32 i) {
   if ((i & 0xec000000u) == 0xec000000u && (i >> 8 & 15) < 8 && cpacr >> (i >> 7 & 30) & 3) return;   // GPIO や DCP のコプロセッサーは、何もしない
   UNDEF(i);
 }
+static void step(void) {                               // 今のコアで、1 命令進める
+  static u32 romcode;
+  if (!(cyc & 31) || sleeping) {
+    tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; return; }
+    sleeping = 0;
+  }
+  int e; if ((syspend || pend[0] & en[0] || pend[1] & en[1]) && (e = pickirq())) {
+    if (e < 16) syspend &= ~(1u << e); else pend[(e - 16) / 32] &= ~(1u << (e - 16) % 32);
+    enter(e, r[15]);
+  }
+  if (r[15] == 0x112 && r[0] == 0x101 && romcode == 0x4446) r[0] = 0x120;   // 表の「FD」
+  if (r[15] == 0x110) romcode = r[0];
+  if (r[15] == 0x112 && r[0] == 0x101) for (int k = 0; k < 6; k++) if (romcode == (romfn[k][0] | romfn[k][1] << 8)) r[0] = 0x131 + k * 2;
+  if (r[15] - 0x130u < 12) romflash((r[15] - 0x130) / 2);
+  ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
+  u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
+  npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
+  if (run) { if (big) t32(i); else t16(i, s); }
+  if (it & 15 && itstate == it) itstate = it & 7 ? (it & 0xe0) | (it << 1 & 31) : 0;
+  if (fault_ex) {
+    int x = fault_ex; fault_ex = 0; if (x != 11 && !(shcsr >> (x == 5 ? 17 : 18) & 1)) die("例外 (HardFault)", x);
+    if (exprio(x) >= curprio()) die("この優先度では受けられない例外", x);
+    if (x != 11) itstate = it; enter(x, x == 11 ? npc : ipc);
+  } else r[15] = npc;
+  cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
+}
+static void run1(void) {                               // コア 1 を、コア 0 と同じ時刻まで進める
+  if (!c1on) return;
+  swapcore(); u64 to = cyc; cyc = c1cyc;
+  while (cyc < to && c1on) {
+    if (sleeping) { tick(); if (!(pend[0] & en[0])) { u64 t = to; for (int i = 0; i < 4; i++) if (armed1 >> i & 1) { u64 w = (us() + (u32)(alarm1[i] - (u32)us())) * MHZ; if (w < t) t = w; } cyc = t > cyc ? t : cyc + 1; continue; } sleeping = 0; }
+    step();
+  }
+  c1cyc = cyc > to ? cyc : to; swapcore(); cyc = to;
+}
 int main(int ac, char **av) {
   flash = malloc(FLASH_SZ); memset(flash, 255, FLASH_SZ); psram = malloc(PSRAM_SZ); sram = malloc(SRAM_SZ); srand(1); for (u32 i = 0; i < PSRAM_SZ; i++) psram[i] = rand();
   for (u32 i = 0; i < SRAM_SZ; i++) sram[i] = rand();   // 電源を入れた直後の RAM は不定
@@ -427,33 +500,11 @@ int main(int ac, char **av) {
   APB(0x40050004) = APB(0x40058004) = 0x2d; APB(0x40000000) = 0x20004927;  // CHIP_ID
   vtor = 0x10000000; memcpy(&r[13], flash, 4); memcpy(&r[15], flash + 4, 4); r[15] &= ~1u; sp_[0] = r[13]; r[14] = ~0u;   // vector が先頭にある前提
   actlr = 1u << 29; u64 end = lim * MHZ * 1e6;         // EXTEXCLALL が立った状態から始め、消し忘れを見つける
-  u32 romcode = 0; cpacr = 3u << 14;                    // ブート ROM は、RCP (コプロセッサー 7) を使える状態で終わる
-  while (cyc < end) {
-    if (!(cyc & 31) || sleeping) {
-      tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; continue; }
-      sleeping = 0;
-    }
-    int e; if ((syspend || pend[0] & en[0] || pend[1] & en[1]) && (e = pickirq())) {
-      if (e < 16) syspend &= ~(1u << e); else pend[(e - 16) / 32] &= ~(1u << (e - 16) % 32);
-      enter(e, r[15]);
-    }
-    if (r[15] == 0x112 && r[0] == 0x101 && romcode == 0x4446) r[0] = 0x120;   // 表の「FD」
-    if (r[15] == 0x110) romcode = r[0];
-    if (r[15] == 0x112 && r[0] == 0x101) for (int k = 0; k < 6; k++) if (romcode == (romfn[k][0] | romfn[k][1] << 8)) r[0] = 0x131 + k * 2;
-    if (r[15] - 0x130u < 12) romflash((r[15] - 0x130) / 2);
-    ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
-    u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
-    npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
-    if (run) { if (big) t32(i); else t16(i, s); }
-    if (it & 15 && itstate == it) itstate = it & 7 ? (it & 0xe0) | (it << 1 & 31) : 0;
-    if (fault_ex) {
-      int x = fault_ex; fault_ex = 0; if (x != 11 && !(shcsr >> (x == 5 ? 17 : 18) & 1)) die("例外 (HardFault)", x);
-      if (exprio(x) >= curprio()) die("この優先度では受けられない例外", x);
-      if (x != 11) itstate = it; enter(x, x == 11 ? npc : ipc);
-    } else r[15] = npc;
-    cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
-  }
+  cpacr = 3u << 14;                    // ブート ROM は、RCP (コプロセッサー 7) を使える状態で終わる
+  for (u64 next = 0; cyc < end; ) { step(); if (cyc >= next) { run1(); next = cyc + 32; if (!(cyc >> 5 & 2047)) piorun(cyc); } }
+  piorun(cyc); ledlatch();
   fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (blink[0] | blink[1]) fprintf(stderr, "。LED の点灯: GP6 %u 回、GP7 %u 回", blink[0], blink[1]); if (nerase | nprog) fprintf(stderr, "。フラッシュ: 消去 %u ブロック、書き込み %u ページ", nerase, nprog);
+  if (nframe) fprintf(stderr, "。カラー LED: %u 回、間隔は最大 %.1f ミリ秒、おかしい信号 %u 回", nframe, (ledgap >> 8) / (MHZ * 1e3), badled);
   save();
   if (getenv("DUMP")) dump(); return 0;
 }

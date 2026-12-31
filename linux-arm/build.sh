@@ -17,6 +17,11 @@ fi
 [ $B != pico2 ] || (cd linux-6.15 && tr -d '\r' < "$H/kernel/shrink.sh" | bash)      # SRAM に収める変更は、Pico 2 だけ
 tr -d '\r' < "$H/kernel/timer-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/clocksource/timer-rp2350.c || cp t.c linux-6.15/drivers/clocksource/timer-rp2350.c
 tr -d '\r' < "$H/kernel/mtd-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/mtd/devices/mtd-rp2350.c || cp t.c linux-6.15/drivers/mtd/devices/mtd-rp2350.c
+if ! grep -q RP2350_CORE1 linux-6.15/drivers/misc/Makefile; then
+  echo 'obj-$(CONFIG_RP2350_CORE1)	+= core1-rp2350.o' >> linux-6.15/drivers/misc/Makefile
+  sed -i '0,/^config /s//config RP2350_CORE1\n\tbool "RP2350 core 1"\n\tdepends on ARCH_RP2350\n\n&/' linux-6.15/drivers/misc/Kconfig
+fi
+tr -d '\r' < "$H/kernel/core1-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/misc/core1-rp2350.c || cp t.c linux-6.15/drivers/misc/core1-rp2350.c
 tr -d '\r' < "$H/kernel/pico2.config" > config
 if [ $B != pico2 ]; then                             # 違う所だけを置き換える
   tr -d '\r' < "$H/kernel/$B.config" > add

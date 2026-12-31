@@ -12,6 +12,7 @@ RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かしま�
 | パイプ | 2 つまで。失敗もある | 5 つで確認 |
 | Python | 入らない | MicroPython 1.22.2 |
 | 追加のコマンド | | `top`、`less`、`awk`、`tar`、`gzip` など |
+| コア 1 | これから | `/dev/core1`。カラー LED（GP44）を `echo` で光らせる |
 | LED（GP6、GP7）とボタン（GP16） | 使わない | `/sys/class/leds`、`/sys/class/gpio` |
 
 > [!WARNING]
@@ -80,7 +81,7 @@ bash user/build.sh buildroot ~/linux-rp2350b
 bash user/busybox-rp2350b.sh ~/linux-rp2350b
 bash user/micropython.sh micropython-1.22.2.tar.xz ~/linux-rp2350b
 cd ~/linux-rp2350b
-python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64 micropython
+python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64 micropython led.bin
 ```
 
 ```sh
@@ -97,7 +98,7 @@ UF2 にするコマンドは同じです。
 |---|---|
 | 0x10000000 | 起動プログラムとデバイスツリー（256 KB） |
 | 0x10040000 | カーネル（3 MB まで。今は 1.4 MB） |
-| 0x10340000 | コマンドの romfs（2 MB まで。今は 646 KB） |
+| 0x10340000 | コマンドの romfs（2 MB まで。今は 662 KB） |
 | 0x10540000〜0x10FEFFFF | 読み書きできるディスク `/data`（10.7 MB） |
 | 0x10FF0000 | 予備（64 KB） |
 
@@ -105,6 +106,29 @@ UF2 にするコマンドは同じです。
 - 初めて起動したときは、ディスク全体を消します。30 秒ほど、動きがぎこちなくなります。途中で電源が切れても、次の起動で続きを行います。
 - 書いている間は、Linux 全体が止まります（目安は 256 バイトで 0.4 ミリ秒、64 KB の消去で 0.15 秒）。その間に UART へ 32 文字より多く届くと、こぼれます。手で打つ分には問題ない見込みです。
 - 頻繁に書く用途には向きません。フラッシュの寿命は、1 か所につき 10 万回ほどです。
+
+### コア 1
+
+コア 1 では、Linux と別のプログラムを動かします。プログラムは `core1/` にあり、次のように作ります。できた `led.bin` を、上の `mkromfs.py` に渡すと `/lib/core1` に入ります。
+
+```sh
+cmake -S core1 -B build/core1 -G Ninja -DPICO_BOARD=rp2350b_board -DPICO_BOARD_HEADER_DIRS=$PWD/../boards
+cmake --build build/core1
+```
+
+```sh
+cat /lib/core1/led.bin > /dev/core1fw     # プログラムを入れて、コア 1 を起こす
+echo fill 0 0 255 > /dev/core1            # 8 個とも青
+echo set 2 255 0 0 > /dev/core1           # 3 個目だけ赤
+echo rainbow > /dev/core1                 # 虹
+echo status > /dev/core1; head -1 /dev/core1
+: > /dev/core1fw                          # 止める
+```
+
+- 自分のプログラムは、`core1/led.c` を見本に作り、`core1/CMakeLists.txt` に `core1_program(名前 ソース)` を追加します。`/data` に置いて、書き込み直さずに試せます。
+- 使ってよい物は、SRAM の 0x20010000〜0x2007FFFF、PIO、DMA、TIMER1、GP0・GP1・GP6・GP7・GP47 以外のピンです。
+- フラッシュと PSRAM には触れないでください。Linux がフラッシュに書いている間は読めません。
+- 止めると、PIO と DMA もリセットします。
 
 ### Python
 
@@ -143,6 +167,8 @@ printf 'uname -a\nfree\n' > in.txt
 | `kernel/timer-rp2350.c` | 時計のドライバー（TIMER0） |
 | `kernel/pico2.dts`、`pico2.config` | デバイスツリーとカーネルの設定 |
 | `kernel/rp2350b.dts`、`rp2350b.config` | RP2350Bボード用。設定は、Pico 2 と違う所だけ |
+| `core1/` | コア 1 で動かすプログラム。`start.c` が土台、`led.c` がカラー LED |
+| `kernel/core1-rp2350.c` | コア 1 を起こし、文字をやり取りするドライバー（`/dev/core1`、`/dev/core1fw`） |
 | `user/micropython.sh`、`user/micropython/` | MicroPython の作り方と設定（RP2350Bボード用） |
 | `kernel/mtd-rp2350.c` | フラッシュを読み書きするドライバー（RP2350Bボード用） |
 | `user/busybox-rp2350b.sh`、`.config` | RP2350Bボード用の BusyBox |

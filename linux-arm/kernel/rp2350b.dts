@@ -67,6 +67,12 @@
 			current-speed = <115200>;
 		};
 
+		core1@20008000 {		/* コア 1。やり取りの場所、プログラムの場所、SIO、PSM、RESETS。割り込みは、コア 1 からの呼び鈴 */
+			compatible = "raspberrypi,rp2350-core1";
+			reg = <0x20008000 0x1000>, <0x20010000 0x70000>, <0xd0000000 0x200>, <0x40018000 0x10>, <0x40020000 0x10>;
+			interrupts = <26>;
+		};
+
 		gpio: gpio@d0000004 {		/* SIO の GPIO0〜31。ピンの設定は、起動プログラムが済ませておく */
 			compatible = "wd,mbl-gpio";
 			reg = <0xd0000004 0x4>, <0xd0000018 0x4>, <0xd0000020 0x4>, <0xd0000030 0x4>;
