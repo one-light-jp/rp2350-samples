@@ -46,6 +46,12 @@
 | [`multicore/limits/`](multicore/limits) | 速くならないとき | [ページ](https://www.one-light.jp/product/rp2350b/multicore/limits/) |
 | [`multicore/riscv/`](multicore/riscv) | 同じ計算を Arm と RISC-V で比べる | [ページ](https://www.one-light.jp/product/rp2350b/multicore/riscv/) |
 
+## 番外編
+
+| フォルダー | 内容 | 説明 |
+|---|---|---|
+| [`overclock/`](overclock) | 禁断のオーバークロック（仕様の外の使い方。自己責任） | [ページ](https://www.one-light.jp/product/rp2350b/overclock/) |
+
 ## ビルド
 
 [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.3.0 と Arm 用の GCC を使います。環境変数 `PICO_SDK_PATH` に SDK の場所を設定し、このフォルダーで実行します。
