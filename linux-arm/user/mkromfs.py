@@ -29,8 +29,9 @@ if 'micropython' in tree['bin']: put('bin/python', (SYM | EXEC, 0, b'micropython
 for l in open(links).read().split(): put(l, (LINK, 0, b''))      # 名前だけ増やす (ハードリンク)。シンボリックリンクだと、たどるたびに RAM を使う
 put('bin/sh', (LINK, 0, b''))
 for name, major, minor in (('console', 5, 1), ('tty', 5, 0), ('null', 1, 3), ('zero', 1, 5), ('random', 1, 8), ('urandom', 1, 9), ('kmsg', 1, 11), ('mem', 1, 1), ('ttyAMA0', 204, 64), ('core1', 10, 240), ('core1fw', 10, 241)): put('dev/' + name, (CHR, major << 16 | minor, b''))
-for at, _, fs in os.walk(root):
-    for f in fs:
+put('dev/ttyGS0', (SYM | EXEC, 0, b'/tmp/.ttyGS0'))                 # USB の端末。番号は起動するまで決まらないので、init が作る
+for root, at, f in [(d, at, f) for d in root.split(",") for at, _, fs in os.walk(d) for f in fs]:
+    if True:
         p = os.path.join(at, f); data = open(p, 'rb').read().replace(b'\r\n', b'\n')
         put(os.path.relpath(p, root).replace(os.sep, '/'), (REG | (EXEC if data[:2] == b'#!' else 0), 0, data))
 

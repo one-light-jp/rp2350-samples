@@ -1,0 +1,11 @@
+#!/bin/sh
+# カラー LED を変える。/cgi-bin/led?rainbow、off、fill-255-0-0
+printf 'Content-Type: text/plain; charset=utf-8\r\n\r\n'
+case "$QUERY_STRING" in
+  rainbow|off) c=$QUERY_STRING;;
+  *[!a-z0-9-]*) echo 使えない命令です; exit;;
+  fill-*-*-*) IFS=-; set -- $QUERY_STRING; unset IFS; c="fill $2 $3 $4";;
+  *) echo 使えない命令です; exit;;
+esac
+[ "$(cat /dev/core1fw)" = led ] || cat /lib/core1/led.bin > /dev/core1fw
+echo $c > /dev/core1 && echo $c

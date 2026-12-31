@@ -5,7 +5,7 @@ RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かしま�
 | | Pico 2 | RP2350Bボード（標準版） |
 |---|---|---|
 | Linux の RAM | SRAM 504 KB | PSRAM 8 MB |
-| シェルが待っているときの空き | 76 KB | 6,348 KB |
+| シェルが待っているときの空き | 76 KB | 5,344 KB |
 | カーネルの切り詰め | あり（`kernel/shrink.sh`） | なし |
 | 1 ファイルの上限 | 16 KB | 1 MB（`ulimit -f` で変えられる） |
 | 電源を切っても残るディスク | なし | `/data`、10.7 MB（フラッシュの中、JFFS2） |
@@ -13,6 +13,7 @@ RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かしま�
 | Python | 入らない | MicroPython 1.22.2 |
 | 追加のコマンド | | `top`、`less`、`awk`、`tar`、`gzip` など |
 | コア 1 | これから | `/dev/core1`。カラー LED（GP44）を `echo` で光らせる |
+| USB で PC につなぐ | これから | COM ポート（シェル）と LAN（ブラウザーで開くページ）の複合デバイス |
 | LED（GP6、GP7）とボタン（GP16） | 使わない | `/sys/class/leds`、`/sys/class/gpio` |
 
 > [!WARNING]
@@ -38,9 +39,9 @@ RAM が少ないので、できないこともあります。
 - `/tmp` は RAM の上にあります。使い切ると `rm` も動かなくなるので、1 ファイルを 16 KB までに制限しています。電源を切ると消えます。
 - メモリーが足りないときは、大きいプログラムが止められます。シェルには戻れます。
 
-## 2 つのコアの使い方（予定）
+## 2 つのコアの使い方
 
-コア 0 で Linux、コア 1 で USB や PIO などの入出力を動かします。今はコア 0 だけです。Pico 2 では、504 KB を Linux に、残りの 16 KB を起動プログラムとコア 1 用に分けてあります。RP2350Bボードでは、SRAM 520 KB のうち、フラッシュを書く関数の 7 KB ほど（先頭と 0x20080000）を除いて、コア 1 用に空けてあります。
+コア 0 で Linux、コア 1 で PIO などの入出力を動かします。Pico 2 は、まだコア 0 だけです。Pico 2 では、504 KB を Linux に、残りの 16 KB を起動プログラムとコア 1 用に分けてあります。RP2350Bボードでは、SRAM 520 KB のうち、フラッシュを書く関数の 7 KB ほど（先頭と 0x20080000）を除いて、コア 1 用に空けてあります。
 
 1 つの Linux で 2 コアを使う形（SMP）は、Linux 6.15 では Cortex-M に対応していません。
 
@@ -81,7 +82,7 @@ bash user/build.sh buildroot ~/linux-rp2350b
 bash user/busybox-rp2350b.sh ~/linux-rp2350b
 bash user/micropython.sh micropython-1.22.2.tar.xz ~/linux-rp2350b
 cd ~/linux-rp2350b
-python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64 micropython led.bin
+python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root,<このフォルダー>/user/root-rp2350b rootfs.romfs 64 micropython led.bin
 ```
 
 ```sh
@@ -98,7 +99,7 @@ UF2 にするコマンドは同じです。
 |---|---|
 | 0x10000000 | 起動プログラムとデバイスツリー（256 KB） |
 | 0x10040000 | カーネル（3 MB まで。今は 1.4 MB） |
-| 0x10340000 | コマンドの romfs（2 MB まで。今は 662 KB） |
+| 0x10340000 | コマンドの romfs（2 MB まで。今は 697 KB） |
 | 0x10540000〜0x10FEFFFF | 読み書きできるディスク `/data`（10.7 MB） |
 | 0x10FF0000 | 予備（64 KB） |
 
@@ -149,7 +150,29 @@ python -X heapsize=1900K /data/big.py
 
 BOOTSEL を押しながらつなぎ、`linux-pico2.uf2` をコピーします。前に入っていたプログラムは消えます。
 
-文字は UART に出ます。3.3 V の USB シリアル変換を、GP0（TX）は変換の RX へ、GP1（RX）は変換の TX へ、GND は GND へつなぎ、115200 bps で開きます。
+### USB で PC につなぐ（RP2350Bボード）
+
+書き込んだ後、そのまま USB ケーブルをつないでおくと、PC からは **シリアルの端末**と **LAN** の 2 つに見えます（複合デバイス）。
+
+| PC から | 使い方 |
+|---|---|
+| シリアルの端末（CDC ACM） | Windows 10 以降では COM ポート、Linux では `/dev/ttyACM0`。Tera Term や `screen` で開くと、シェルが使える。速さの設定は、どれでも同じ |
+| LAN（CDC NCM） | PC の番地は自動で決まる（192.168.7.2）。ブラウザーで <http://192.168.7.1/> を開くと、カラー LED を動かすページが出る |
+
+- LAN のドライバーは、Windows 11 と Linux に初めから入っている物を使う作りです（Windows での動作は未確認）。
+- PC のインターネットの通信には影響しません。ボードは、出口や DNS を教えません。逆に、ボードからインターネットへも出られません。
+- 自分のページは `/data/www` に置きます。`cp -r /www /data/www` で写してから変え、電源を入れ直すと、そちらが出ます。`cgi-bin` に実行できるスクリプトを置くと、開いたときに動きます。
+- ファイルは、ボードで `nc -l -p 1234 > /data/a`、PC で `nc -N 192.168.7.1 1234 < a` のように送れます。ボードの物は `/data/www` に置けば、ブラウザーで受け取れます。
+- ページにパスワードはありません。開けるのは、USB でつないだ PC だけです。
+- 今の MicroPython には、通信の機能（`socket`）を入れていません。
+- 起動の途中の文字は USB には出ません。見たいときは、下の UART を使います。USB と UART のシェルは、同時に使えます。
+- ケーブルを抜いて挿し直すと、新しいシェルになります。前のシェルで動かしていたプログラムは終わります。
+- ボードの側では、端末は `/dev/ttyGS0`、LAN は `usb0` です。起動時の設定は `user/root-rp2350b/etc/rc` にあります。
+- USB の番号（VID:PID）は、Linux の試験用の 1D6B:0104 です。製品として配る物には使わないでください。
+
+### UART
+
+3.3 V の USB シリアル変換を、GP0（TX）は変換の RX へ、GP1（RX）は変換の TX へ、GND は GND へつなぎ、115200 bps で開きます。
 
 ## 模擬実行
 
@@ -157,6 +180,13 @@ BOOTSEL を押しながらつなぎ、`linux-pico2.uf2` をコピーします。
 gcc -O2 -o m33emu emu/m33emu.c
 printf 'uname -a\nfree\n' > in.txt
 ./m33emu flash.bin 6 in.txt      # 6 秒動かす。in.txt の文字は、起動の 3 秒後から打ち込まれる
+USBIN=in.txt USBOUT=out.txt ./m33emu flash.bin 6      # USB につないだ PC から打ち込み、届いた文字を out.txt に入れる
+```
+
+`TAP=名前` を付けると、USB の LAN の先を、PC の Linux の通信機能につなげます。sudo は要りません。
+
+```sh
+unshare -Urn bash -c 'TAP=t0 ./m33emu flash.bin 30 & sleep 3; ip addr add 192.168.7.2/24 dev t0; curl http://192.168.7.1/; wait'
 ```
 
 ## 中身
@@ -169,6 +199,9 @@ printf 'uname -a\nfree\n' > in.txt
 | `kernel/rp2350b.dts`、`rp2350b.config` | RP2350Bボード用。設定は、Pico 2 と違う所だけ |
 | `core1/` | コア 1 で動かすプログラム。`start.c` が土台、`led.c` がカラー LED |
 | `kernel/core1-rp2350.c` | コア 1 を起こし、文字をやり取りするドライバー（`/dev/core1`、`/dev/core1fw`） |
+| `kernel/usb-rp2350.c` | USB のドライバー（RP2350Bボード用）。Linux の USB デバイスの仕組みから使う |
+| `kernel/gadget-rp2350.c` | PC から見える形（シリアルの端末 + LAN） |
+| `user/root-rp2350b/` | RP2350Bボードの起動時の設定（DHCP、httpd）とページ |
 | `user/micropython.sh`、`user/micropython/` | MicroPython の作り方と設定（RP2350Bボード用） |
 | `kernel/mtd-rp2350.c` | フラッシュを読み書きするドライバー（RP2350Bボード用） |
 | `user/busybox-rp2350b.sh`、`.config` | RP2350Bボード用の BusyBox |
@@ -191,4 +224,4 @@ printf 'uname -a\nfree\n' > in.txt
 
 ## ライセンス
 
-`kernel/timer-rp2350.c` は GPL-2.0 です。ほかは [MIT ライセンス](../LICENSE)です。構築してできる UF2 には Linux（GPL-2.0）が入るので、ほかの人に配るときは条件を確かめてください。
+`kernel/` の `.c` は GPL-2.0 です。ほかは [MIT ライセンス](../LICENSE)です。構築してできる UF2 には Linux（GPL-2.0）が入るので、ほかの人に配るときは条件を確かめてください。

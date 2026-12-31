@@ -22,6 +22,14 @@ if ! grep -q RP2350_CORE1 linux-6.15/drivers/misc/Makefile; then
   sed -i '0,/^config /s//config RP2350_CORE1\n\tbool "RP2350 core 1"\n\tdepends on ARCH_RP2350\n\n&/' linux-6.15/drivers/misc/Kconfig
 fi
 tr -d '\r' < "$H/kernel/core1-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/misc/core1-rp2350.c || cp t.c linux-6.15/drivers/misc/core1-rp2350.c
+if ! grep -q USB_RP2350 linux-6.15/drivers/usb/gadget/udc/Makefile; then
+  echo 'obj-$(CONFIG_USB_RP2350)	+= usb-rp2350.o' >> linux-6.15/drivers/usb/gadget/udc/Makefile
+  echo 'obj-$(CONFIG_USB_RP2350_GADGET)	+= gadget-rp2350.o' >> linux-6.15/drivers/usb/gadget/legacy/Makefile
+  sed -i '0,/^config USB_AT91/s//config USB_RP2350\n\tbool "RP2350 USB device"\n\tdepends on ARCH_RP2350\n\nconfig USB_RP2350_GADGET\n\tbool "RP2350 USB serial + LAN"\n\tdepends on USB_RP2350 \&\& TTY \&\& NET\n\tselect USB_LIBCOMPOSITE\n\tselect USB_U_SERIAL\n\tselect USB_F_ACM\n\tselect USB_U_ETHER\n\tselect USB_F_NCM\n\tselect CRC32\n\n&/' linux-6.15/drivers/usb/gadget/udc/Kconfig
+  grep -q '^config USB_RP2350' linux-6.15/drivers/usb/gadget/udc/Kconfig
+fi
+tr -d '\r' < "$H/kernel/usb-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/usb/gadget/udc/usb-rp2350.c || cp t.c linux-6.15/drivers/usb/gadget/udc/usb-rp2350.c
+tr -d '\r' < "$H/kernel/gadget-rp2350.c" > t.c; cmp -s t.c linux-6.15/drivers/usb/gadget/legacy/gadget-rp2350.c || cp t.c linux-6.15/drivers/usb/gadget/legacy/gadget-rp2350.c
 tr -d '\r' < "$H/kernel/pico2.config" > config
 if [ $B != pico2 ]; then                             # 違う所だけを置き換える
   tr -d '\r' < "$H/kernel/$B.config" > add

@@ -1,0 +1,7 @@
+#!/bin/sh
+# RP2350Bボードの起動時に、init が 1 回だけ動かす。USB の LAN とページを始める
+ifconfig lo 127.0.0.1
+ifconfig usb0 192.168.7.1 netmask 255.255.255.0 up || exit
+udhcpd /etc/udhcpd.conf
+W=/www; [ -d /data/www ] && W=/data/www      # 自分のページは /data/www に置く
+httpd -h $W -p 192.168.7.1:80

@@ -41,6 +41,7 @@ static void swapcore(void) {
 }
 static void step(void); static void run1(void);
 #include "pio.h"
+#include "usb.h"
 #define SPI (control >> 1 & 1 & !ipsr)
 static u64 us(void) { return cyc / MHZ; }
 static u32 uart_ris(void) { return APB(0x4007003c); }
@@ -84,7 +85,9 @@ static u32 io_rd(u32 a) {
   if (b == 0xd0000010) return gpio_out;
   if (b == 0xd0000030) return gpio_oe;
   if (b >= 0xd0000000u && b < 0xd0040000u) return b == 0xd0000050 ? 2 : b - 0xd0000100u < 128 ? 1 : 0;   // FIFO は書ける、スピンロックは取れる
-  if (b >= 0x50000000u && b < 0x50800000u) return 0;    // DMA、USB、PIO は使わない
+  if (b >= 0x50100000u && b < 0x50101000u) return DPW(b & 0xfff);
+  if (b >= 0x50110000u && b < 0x50114000u) return usbrd(b);
+  if (b >= 0x50000000u && b < 0x50800000u) return 0;    // DMA は使わない
   if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return 0; }
   b &= ~0x3000u;
   switch (b) {
@@ -142,6 +145,8 @@ static void io_wr(u32 a, u32 v, int n) {
     for (int i = 0; i < 2; i++) if ((gpio_out & ~o) >> (6 + i) & gpio_oe >> (6 + i) & 1 && (APB(0x40028004 + (6 + i) * 8) & 31) == 5) blink[i]++;
     return;
   }
+  if (b >= 0x50100000u && b < 0x50101000u) { memcpy(udp + (a & 0xfff), &v, n); return; }
+  if (b >= 0x50110000u && b < 0x50114000u) { usbwr(b, v); return; }
   if (b >= 0x50000000u && b < 0x50800000u) return;
   if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return; }
   u32 k = b >> 12 & 3; b &= ~0x3000u;
@@ -154,7 +159,8 @@ static void io_wr(u32 a, u32 v, int n) {
     case 0x40018004:                                   // PSM: コア 1 の電源
       if (v >> 24 & 1) c1on = c1boot = 0, nfifo[0] = nfifo[1] = 0; else if (APB(b) >> 24 & 1) c1boot = 1, c1seq = 0, fifo[0][0] = 0, nfifo[0] = 1;
       break;
-    case 0x40020000: for (int i = 0; i < 3; i++) if (v >> (11 + i) & 1) piorun(cyc), memset(&pio[i], 0, sizeof pio[i]); break;
+    case 0x40020000: if (v >> 28 & 1) memset(ur, 0, sizeof ur), UR(0x40) = 4, UR(0x74) = 1;
+      for (int i = 0; i < 3; i++) if (v >> (11 + i) & 1) piorun(cyc), memset(&pio[i], 0, sizeof pio[i]); break;
     case 0x400b8010: case 0x400b8014: case 0x400b8018: case 0x400b801c: alarm1[b >> 2 & 3] = v; armed1 |= 1u << (b >> 2 & 3); return;
     case 0x400b8020: armed1 &= ~v; return;  case 0x400b803c: tintr1 &= ~v; return;  case 0x400b8040: tinte1 = v; return;
     case 0x400e0ffc: if (!flushed) die("CS を戻す前に XIP へ戻した", b); noxip = 0; return;       // 下のブート RAM のプログラムが書く
@@ -209,7 +215,7 @@ static void romflash(int k) {
   if (k == 2) { memset(flash + a, 255, n); nerase += n >> 16; cyc += (u64)(n >> 16) * 150000 * MHZ + (u64)(n >> 12 & 15) * 45000 * MHZ; }   // 64 KB で 150 ms、4 KB で 45 ms
   else { for (u32 i = 0; i < n; i++) flash[a + i] &= rd(r[1] + i, 1); nprog += n >> 8; cyc += (u64)(n >> 8) * 400 * MHZ; }               // 1 ページ 0.4 ms。1 を 0 にするだけ
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && alarm_[i] - t0 <= us() - t0) tintr |= 1u << i, armed &= ~(1u << i);   // 待っている間も時計は動き、鳴った印が残る
-  run1();                                              // その間も、コア 1 は動いている
+  run1(); usbrun();                                    // その間も、コア 1 と、USB の先の PC は動いている
 }
 
 // ---- 例外
@@ -257,6 +263,7 @@ static void tick(void) {                               // まとめて進める�
   if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { if (*in == 1) { in++; rxnext = cyc + MHZ * 500000ull; return; }   // 文字 0x01 は、0.5 秒待つ印
     rxd = (u8)*in++; rxfull = 1; rxnext = cyc + MHZ * 87; APB(0x4007003c) |= 0x50; }
   if (uart_ris() & APB(0x40070038)) pend[1] |= 2;
+  if (usbints() & UR(0x90)) pend[0] |= 1u << 14;
 }
 
 // ---- 命令
@@ -497,14 +504,16 @@ int main(int ac, char **av) {
   q = 0x400e0100; memcpy(rom + 0x120, &q, 4);          // フラッシュの情報 (FD) の置き場所
   u16 h = 0x111; memcpy(rom + 0x16, &h, 2); memcpy(rom + 0x18, &h, 2); rom[0x10] = 'M'; rom[0x11] = 'u'; rom[0x12] = 2; rom[0x13] = 2;
   APB(0x40020000) = 0x1fffffff & ~(1u << 6 | 1u << 9); for (int i = 0; i < 48; i++) APB(0x40028004 + i * 8) = 31, APB(0x40038004 + i * 4) = 0x116;
+  APB(0x40130000) = 0x9a3c51e7; APB(0x40130004) = 0x5d02b846;               // チップの番号 (見本)
   APB(0x40050004) = APB(0x40058004) = 0x2d; APB(0x40000000) = 0x20004927;  // CHIP_ID
   vtor = 0x10000000; memcpy(&r[13], flash, 4); memcpy(&r[15], flash + 4, 4); r[15] &= ~1u; sp_[0] = r[13]; r[14] = ~0u;   // vector が先頭にある前提
   actlr = 1u << 29; u64 end = lim * MHZ * 1e6;         // EXTEXCLALL が立った状態から始め、消し忘れを見つける
   cpacr = 3u << 14;                    // ブート ROM は、RCP (コプロセッサー 7) を使える状態で終わる
-  for (u64 next = 0; cyc < end; ) { step(); if (cyc >= next) { run1(); next = cyc + 32; if (!(cyc >> 5 & 2047)) piorun(cyc); } }
+  for (u64 next = 0; cyc < end; ) { step(); if (cyc >= next) { run1(); if (usbt <= cyc) usbrun(); next = cyc + 32; if (!(cyc >> 5 & 2047)) piorun(cyc); } }
   piorun(cyc); ledlatch();
   fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (blink[0] | blink[1]) fprintf(stderr, "。LED の点灯: GP6 %u 回、GP7 %u 回", blink[0], blink[1]); if (nerase | nprog) fprintf(stderr, "。フラッシュ: 消去 %u ブロック、書き込み %u ページ", nerase, nprog);
   if (nframe) fprintf(stderr, "。カラー LED: %u 回、間隔は最大 %.1f ミリ秒、おかしい信号 %u 回", nframe, (ledgap >> 8) / (MHZ * 1e3), badled);
+  if (uenum) fprintf(stderr, "。USB: 接続 %u 回、PC へ %u バイト、PC から %u バイト", uenum, uin, uout), lanin | lanout ? fprintf(stderr, "、LAN: PC へ %u、PC から %u フレーム", lanin, lanout) : 0;
   save();
   if (getenv("DUMP")) dump(); return 0;
 }

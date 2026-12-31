@@ -73,6 +73,12 @@
 			interrupts = <26>;
 		};
 
+		usb@50100000 {			/* USB の端子。メモリー、レジスター、RESETS */
+			compatible = "raspberrypi,rp2350-usb";
+			reg = <0x50100000 0x1000>, <0x50110000 0x1000>, <0x40020000 0x10>;
+			interrupts = <14>;
+		};
+
 		gpio: gpio@d0000004 {		/* SIO の GPIO0〜31。ピンの設定は、起動プログラムが済ませておく */
 			compatible = "wd,mbl-gpio";
 			reg = <0xd0000004 0x4>, <0xd0000018 0x4>, <0xd0000020 0x4>, <0xd0000030 0x4>;
