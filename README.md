@@ -53,6 +53,8 @@
 | [`overclock/`](overclock) | 禁断のオーバークロック（仕様の外の使い方。自己責任） | [ページ](https://www.one-light.jp/product/rp2350b/overclock/) |
 | [`zephyr/`](zephyr) | Pico 2 で Zephyr を動かす（作り方はフォルダーの README） | |
 | [`fmp3/`](fmp3) | Pico 2 で TOPPERS/FMP3 を動かす（2 つのコアの間で、タスクが引っ越す。作り方はフォルダーの README） | |
+| [`mixed/`](mixed) | Arm と RISC-V を、1 つのチップで同時に動かす（説明はフォルダーの README） | |
+| [`hstx/`](hstx) | HSTX でテレビに映す（640×480、回るドーナツ。説明はフォルダーの README） | |
 
 ## ビルド
 

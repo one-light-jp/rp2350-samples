@@ -183,11 +183,13 @@ BOOTSEL を押しながらつなぎ、`linux-pico2.uf2` をコピーします。
 ## 模擬実行
 
 ```sh
-gcc -O2 -o m33emu emu/m33emu.c
+gcc -O2 -o m33emu emu/m33emu.c -lm
 printf 'uname -a\nfree\n' > in.txt
 ./m33emu flash.bin 6 in.txt      # 6 秒動かす。in.txt の文字は、起動の 3 秒後から打ち込まれる
 USBIN=in.txt USBOUT=out.txt ./m33emu flash.bin 6      # USB につないだ PC から打ち込み、届いた文字を out.txt に入れる
 ```
+
+この模擬実行は、ほかのサンプルの確認にも使っています。`SMP=1` を付けると、2 つのコアで 1 つのプログラムを動かします（`fmp3`、`mixed`）。`HSTX=絵.ppm` を付けると、HSTX のピンの信号を読み戻して、絵にします（`hstx`）。1 命令を 1 クロックと数えるので、速さの測定には使えません。
 
 `TAP=名前` を付けると、USB の LAN の先を、PC の Linux の通信機能につなげます。sudo は要りません。
 
