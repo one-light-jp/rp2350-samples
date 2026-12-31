@@ -1,8 +1,12 @@
-# 起動プログラム、デバイスツリー、カーネルを、フラッシュに書く 1 つのファイルにまとめる
-#   python pack.py boot.bin pico2.dtb xipImage flash.bin
+# 起動プログラム、デバイスツリー、カーネル、romfs を、フラッシュに書く 1 つのファイルにまとめる
+#   python3 pack.py boot.bin pico2.dtb xipImage rootfs.romfs flash.bin [ボード (pico2 か rp2350b)]
 import sys
-boot, dtb, kernel = (open(f, 'rb').read() for f in sys.argv[1:4])
-assert len(boot) <= 0x3f000 and len(dtb) <= 0x1000, '大きすぎます'
-out = boot.ljust(0x3f000, b'\xff') + dtb.ljust(0x1000, b'\xff') + kernel
-assert len(out) <= 4 << 20, '4 MB に入りません'
-open(sys.argv[4], 'wb').write(out); print(len(out), 'バイト')
+parts = [open(f, 'rb').read() for f in sys.argv[1:5]]
+# それぞれの場所と、romfs の終わり。Pico 2 はフラッシュ 4 MB の、最後の 64 KB の手前まで
+at = {'pico2': [0, 0x3f000, 0x40000, 0x180000, 0x3f0000], 'rp2350b': [0, 0x3f000, 0x40000, 0x240000, 0x840000]}[sys.argv[6] if len(sys.argv) > 6 else 'pico2']
+out = b''
+for p, a, b, name in zip(parts, at, at[1:], ('起動プログラム', 'デバイスツリー', 'カーネル', 'romfs')):
+    print(f'{name}: {len(p)} バイト (上限 {b - a})')
+    assert len(p) <= b - a, name + 'が大きすぎます'
+    out = out.ljust(a, b'\xff') + p
+open(sys.argv[5], 'wb').write(out)

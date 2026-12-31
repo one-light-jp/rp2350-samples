@@ -1,0 +1,84 @@
+// RP2350Bボード (フラッシュ 16 MB、PSRAM 8 MB)。Linux はコア 0 だけで、PSRAM の上で動かす
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "RP2350B board";
+	compatible = "onelight,rp2350b-board", "raspberrypi,rp2350";
+	interrupt-parent = <&nvic>;
+
+	chosen {
+		bootargs = "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x40070000 root=mtd0 rootfstype=romfs ro init=/sbin/init panic=0";
+		stdout-path = &uart0;
+	};
+
+	memory@11000000 {		/* PSRAM の全部。SRAM 520 KB は、コア 1 の入出力用に空けてある */
+		device_type = "memory";
+		reg = <0x11000000 0x800000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-m33";
+			reg = <0>;
+		};
+	};
+
+	nvic: interrupt-controller@e000e100 {
+		compatible = "arm,armv7m-nvic";
+		reg = <0xe000e100 0xc00>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		arm,num-irq-priority-bits = <4>;
+	};
+
+	rootfs: flash@10240000 {		/* romfs 6 MB。その後ろの 7 MB ほどは空き */
+		compatible = "mtd-rom";
+		reg = <0x10240000 0x600000>;
+		bank-width = <4>;
+		read-only;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		timer@400b0000 {
+			compatible = "raspberrypi,rp2350-timer";
+			reg = <0x400b0000 0x1000>;
+			interrupts = <0>;
+		};
+
+		uart0: serial@40070000 {	/* 速さとピンは、起動プログラムが決めておく */
+			compatible = "arm,sbsa-uart";
+			reg = <0x40070000 0x1000>;
+			interrupts = <33>;
+			current-speed = <115200>;
+		};
+
+		gpio: gpio@d0000004 {		/* SIO の GPIO0〜31。ピンの設定は、起動プログラムが済ませておく */
+			compatible = "wd,mbl-gpio";
+			reg = <0xd0000004 0x4>, <0xd0000018 0x4>, <0xd0000020 0x4>, <0xd0000030 0x4>;
+			reg-names = "dat", "set", "clr", "dirout";
+			gpio-controller;
+			#gpio-cells = <2>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		green {				/* GP6: Linux が生きている印 */
+			gpios = <&gpio 6 0>;
+			linux,default-trigger = "heartbeat";
+		};
+		red {				/* GP7: シェルから動かす */
+			gpios = <&gpio 7 0>;
+		};
+	};
+};

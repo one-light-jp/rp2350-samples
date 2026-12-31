@@ -1,24 +1,43 @@
-# Arm 版 Linux（Pico 2）
+# Arm 版 Linux（Pico 2、RP2350Bボード）
 
-RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かします。Pico 2 の SRAM 520 KB だけを使い、PSRAM は要りません。カーネルはフラッシュに置いたまま動かします。
+RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かします。カーネルとコマンドは、フラッシュに置いたまま動かします。
+
+| | Pico 2 | RP2350Bボード（標準版） |
+|---|---|---|
+| Linux の RAM | SRAM 504 KB | PSRAM 8 MB |
+| シェルが待っているときの空き | 76 KB | 7,020 KB |
+| カーネルの切り詰め | あり（`kernel/shrink.sh`） | なし |
+| 1 ファイルの上限 | 16 KB | 1 MB |
+| パイプ | 2 つまで。失敗もある | 5 つで確認 |
+| 追加のコマンド | | `top`、`less`、`awk`、`tar`、`gzip` など |
+| LED（GP6、GP7）とボタン（GP16） | 使わない | `/sys/class/leds`、`/sys/class/gpio` |
 
 > [!WARNING]
-> 作りかけです。PC 上の模擬実行で、起動の文字と最初のプログラム（`/init`）までを確かめました。**実機では未確認です。** シェルはまだありません。
+> 作りかけです。PC 上の模擬実行で、シェルが動くところまでを確かめました。**実機では未確認です。**
 
-## 今できること
+## 今できること（Pico 2）
+
+シェル（BusyBox の hush）で、`ls`、`ps`、`free`、`cat`、`vi`、`grep` などが使えます。
 
 ```
-RP2350 (Arm) boot
-[    0.000000] Booting Linux on physical CPU 0x0
-[    0.000000] OF: fdt: Machine model: Raspberry Pi Pico 2
-...
-Hello from user mode (Arm Cortex-M33)
-......                                  ← 1 秒に 1 個
+# uname -a
+Linux (none) 6.15.0-rp2350 #13 ... armv7ml GNU/Linux
+# free
+              total        used        free      shared  buff/cache   available
+Mem:            416         316          76           0          24          60
+# ls /bin | wc -l
+44
 ```
+
+RAM が少ないので、できないこともあります。
+
+- パイプでつなげるのは 2 つまでです。2 つでも、模擬実行で 40 回のうち 11 回ほどは、メモリー不足で片方が止められました。3 つは動きません。
+- `/tmp` は RAM の上にあります。使い切ると `rm` も動かなくなるので、1 ファイルを 16 KB までに制限しています。電源を切ると消えます。
+- メモリーが足りないときは、大きいプログラムが止められます。シェルには戻れます。
 
 ## 2 つのコアの使い方（予定）
 
-コア 0 で Linux、コア 1 で USB や PIO などの入出力を動かします。今はコア 0 だけです。480 KB を Linux に、残りの 40 KB をコア 1 用に分けてあります。
+コア 0 で Linux、コア 1 で USB や PIO などの入出力を動かします。今はコア 0 だけです。Pico 2 では、504 KB を Linux に、残りの 16 KB を起動プログラムとコア 1 用に分けてあります。RP2350Bボードでは、SRAM 520 KB をまるごとコア 1 用に空けてあります。
 
 1 つの Linux で 2 コアを使う形（SMP）は、Linux 6.15 では Cortex-M に対応していません。
 
@@ -31,26 +50,56 @@ sudo apt install build-essential bc bison flex python3 device-tree-compiler gcc-
 bash build.sh linux-6.15.tar.xz ~/linux-pico2
 ```
 
+次に、BusyBox と、そのためのコンパイラーを作ります。[Buildroot](https://github.com/buildroot/buildroot) の 00b30f88 で確かめました。24 スレッドの PC で 17 分かかりました。作業フォルダーは、カーネルと同じ場所にします。
+
+```sh
+sudo apt install rsync cpio unzip file wget
+bash user/build.sh buildroot ~/linux-pico2
+cd ~/linux-pico2
+python3 <このフォルダー>/user/mkromfs.py init.elf user/target/bin/busybox user/build/busybox-*/busybox.links <このフォルダー>/user/root rootfs.romfs
+```
+
 起動プログラムは [Pico SDK](https://github.com/raspberrypi/pico-sdk) 2.3.0 で作り、1 つにまとめます。
 
 ```sh
 cmake -S boot -B build/boot -G Ninja -DPICO_BOARD=pico2
 cmake --build build/boot
-python3 pack.py build/boot/boot.bin ~/linux-pico2/pico2.dtb ~/linux-pico2/xipImage flash.bin
+python3 pack.py build/boot/boot.bin ~/linux-pico2/pico2.dtb ~/linux-pico2/xipImage ~/linux-pico2/rootfs.romfs flash.bin
 picotool uf2 convert flash.bin -t bin linux-pico2.uf2 -t uf2 -o 0x10000000 --family rp2350-arm-s --abs-block
 ```
+
+### RP2350Bボード
+
+違う所だけを書きます。BusyBox は、`user/build.sh` のあとに、コンパイラーを使い回して作り直します。
+
+```sh
+bash build.sh linux-6.15.tar.xz ~/linux-rp2350b rp2350b
+bash user/build.sh buildroot ~/linux-rp2350b
+bash user/busybox-rp2350b.sh ~/linux-rp2350b
+cd ~/linux-rp2350b
+python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root rootfs.romfs 64
+```
+
+```sh
+cmake -S boot -B build/boot-rp2350b -G Ninja -DPICO_BOARD=rp2350b_board -DPICO_BOARD_HEADER_DIRS=$PWD/../boards
+cmake --build build/boot-rp2350b
+python3 pack.py build/boot-rp2350b/boot.bin ~/linux-rp2350b/rp2350b.dtb ~/linux-rp2350b/xipImage ~/linux-rp2350b/rootfs.romfs flash.bin rp2350b
+```
+
+UF2 にするコマンドは同じです。
 
 ## 書き込み
 
 BOOTSEL を押しながらつなぎ、`linux-pico2.uf2` をコピーします。前に入っていたプログラムは消えます。
 
-文字は UART に出ます。3.3 V の USB シリアル変換を、GP0（TX）は変換の RX へ、GND は GND へつなぎ、115200 bps で開きます。
+文字は UART に出ます。3.3 V の USB シリアル変換を、GP0（TX）は変換の RX へ、GP1（RX）は変換の TX へ、GND は GND へつなぎ、115200 bps で開きます。
 
 ## 模擬実行
 
 ```sh
 gcc -O2 -o m33emu emu/m33emu.c
-./m33emu flash.bin 6
+printf 'uname -a\nfree\n' > in.txt
+./m33emu flash.bin 6 in.txt      # 6 秒動かす。in.txt の文字は、起動の 3 秒後から打ち込まれる
 ```
 
 ## 中身
@@ -60,14 +109,21 @@ gcc -O2 -o m33emu emu/m33emu.c
 | `boot/` | 起動プログラム。クロックと UART を用意し、CPU の設定を元に戻してから Linux へ移る |
 | `kernel/timer-rp2350.c` | 時計のドライバー（TIMER0） |
 | `kernel/pico2.dts`、`pico2.config` | デバイスツリーとカーネルの設定 |
+| `kernel/rp2350b.dts`、`rp2350b.config` | RP2350Bボード用。設定は、Pico 2 と違う所だけ |
+| `user/busybox-rp2350b.sh`、`.config` | RP2350Bボード用の BusyBox |
 | `kernel/shrink.sh` | SRAM に収めるための、カーネルの変更 |
-| `init/` | 最初に動く小さなプログラム |
+| `user/init.c` | 最初のプログラム。端末でシェルを起動する |
+| `user/build.sh`、`*.config` | BusyBox と C ライブラリーの設定と構築 |
+| `user/mkromfs.py` | BusyBox をフラッシュから直接動かせる形で、romfs に入れる |
 | `emu/` | PC 上の模擬実行 |
 
 ## 気をつける所
 
 - **割り込みの優先度**: Pico SDK は、起動時に全部の割り込みを 0x80 にします。Linux 6.15 の NVIC ドライバーは、これを 0 に戻す書き込みの番地が 0x100 ずれています。そのままだと時計の割り込みが受けられず、`Calibrating delay loop` の手前で止まります。起動プログラムで 0 に戻しています。
-- **メモリー**: 元の設定では、途中で SRAM が足りなくなります。ページの管理表、per-CPU の領域、非常用の空き、スレッドのスタックを小さくしました。
+- **排他の命令**: Pico SDK は、LDREX/STREX の判定を CPU の外の回路に任せる設定（`ACTLR.EXTEXCLALL`）を入れます。この回路は SRAM しか見ていないので、PSRAM では STREX がいつも失敗し、Linux が止まります。起動プログラムで消しています。CPU の中のレジスターには `hw_clear_bits` が効かないので、ふつうの読み書きで消します。
+- **メモリー（Pico 2）**: 元の設定では、途中で SRAM が足りなくなります。ページの管理表、per-CPU の領域、非常用の空き、スレッドのスタックなどを小さくしました。変えた所と理由は `kernel/shrink.sh` にあります。
+- **静的リンク**: FDPIC の GCC 14.3 は、`-static` でもリンカーに `-pie` を渡します。そのままだと動的リンカーを探しに行き、起動できません。`-Wl,-no-pie` で打ち消しています。
+- **C ライブラリーのバッファー**: uClibc-ng の標準入出力のバッファーは 4 KB が 2 本で、プログラムごとに 8 KB 使います。512 バイトにしました。
 
 ## ライセンス
 

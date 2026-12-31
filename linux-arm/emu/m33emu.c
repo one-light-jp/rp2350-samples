@@ -1,4 +1,4 @@
-// Pico 2 (RP2350、Arm) の模擬実行。起動プログラムと Linux の確認に使う分だけを作ってある
+// Pico 2 と RP2350Bボード (RP2350、Arm) の模擬実行。起動プログラムと Linux の確認に使う分だけを作ってある
 //   gcc -O2 -o m33emu m33emu.c && ./m33emu flash.bin [秒] [PC へ送る文字のファイル]
 // 1 命令 = 1 サイクル (150 MHz) として数える。速さの測定には使えない。コア 0 だけ
 #include <stdint.h>
@@ -6,10 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32; typedef uint16_t u16; typedef uint8_t u8;
-#define FLASH_SZ (4u << 20)
+#define FLASH_SZ (16u << 20)
+#define PSRAM_SZ (8u << 20)      // GP47 を XIP_CS1 にして、ID を読み、4 ビットの動作に切り替えるまで使えない
 #define SRAM_SZ (520u << 10)
 #define MHZ 150
-static u8 *flash, *sram, rom[32 << 10];
+static u8 *flash, *psram, *sram, rom[32 << 10];
 static u32 r[16], sp_[2], primask, basepri, faultmask, control, N, Z, C, V, itstate, ipsr;   // sp_[0]=MSP, [1]=PSP
 static u32 apb[0x140000 / 4], vtor, shcsr, shpr[3], cpacr, ccr = 0x201, actlr, cfsr, bfar, fpccr = 0xc0000000u;
 static u32 en[2], pend[2], act[2], syspend, sysact; static u8 prio[64];
@@ -17,6 +18,7 @@ static u32 syst_csr, syst_rvr, syst_cvr; static u64 cyc; static u32 ipc; static 
 static u32 alarm_[4], armed, tintr, tinte; static const char *in; static u32 rxd, rxfull; static u64 rxnext;
 static u32 hist[64], hp; static int trace_faults;
 #define APB(a) apb[((a) - 0x40000000u) >> 2]
+static u32 gpio_out, gpio_oe, blink[2]; static int psram_id, psram_on, qcmd, qn, qh, qt; static u8 qrx[64];
 static void dump(void) {
   fprintf(stderr, "\nirq en=%08x/%08x pend=%08x/%08x act=%08x/%08x prio0=%02x sysact=%08x shpr=%08x,%08x,%08x basepri=%02x 時計 armed=%x alarm=%u intr=%x inte=%x", en[0], en[1], pend[0], pend[1], act[0], act[1], prio[0], sysact, shpr[0], shpr[1], shpr[2], basepri, armed, alarm_[0], tintr, tinte);
   fprintf(stderr, "\npc=%08x ipsr=%u control=%u primask=%u it=%02x cfsr=%08x bfar=%08x\n", ipc, ipsr, control, primask, itstate, cfsr, bfar);
@@ -31,7 +33,8 @@ static u32 uart_ris(void) { return APB(0x4007003c); }
 
 static u32 *memp(u32 a, int n, int wr) {
   if (a - 0x20000000u <= SRAM_SZ - n) return (u32 *)(sram + (a - 0x20000000u));
-  if (a - 0x10000000u <= FLASH_SZ - n && !wr) return (u32 *)(flash + (a - 0x10000000u));
+  if ((a & ~0x04000000u) - 0x10000000u <= FLASH_SZ - n && !wr) return (u32 *)(flash + (a & (FLASH_SZ - 1)));
+  if (psram_on && (a & ~0x04000000u) - 0x11000000u <= PSRAM_SZ - n && (!wr || APB(0x400c8000) >> 11 & 1)) return (u32 *)(psram + (a & (PSRAM_SZ - 1)));   // 0x15000000 からは、キャッシュなしの番地
   if (a <= sizeof rom - n && !wr) return (u32 *)(rom + a);
   return 0;
 }
@@ -54,6 +57,9 @@ static u32 io_rd(u32 a) {
     case 0xe000ed78: return 0x09000003;  case 0xe000ed7c: return 0;  case 0xe000ed90: return 8 << 8;  case 0xe000ef34: return fpccr;
     default: if (b - 0xe000e400u < 64) { u32 v; memcpy(&v, prio + (b - 0xe000e400u), 4); return v; } return 0;
   }
+  if (b == 0xd0000004) return gpio_out | 1u << 16;       // ボタン (GP16) は、押していない
+  if (b == 0xd0000010) return gpio_out;
+  if (b == 0xd0000030) return gpio_oe;
   if (b >= 0xd0000000u && b < 0xd0040000u) return b == 0xd0000050 ? 2 : b - 0xd0000100u < 128 ? 1 : 0;   // FIFO は書ける、スピンロックは取れる
   if (b >= 0x50000000u && b < 0x50800000u) return 0;    // DMA、USB、PIO は使わない
   if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return 0; }
@@ -65,6 +71,8 @@ static u32 io_rd(u32 a) {
     case 0x40010038: return 1u << (APB(0x40010030) & 3);  case 0x40010044: return 1u << (APB(0x4001003c) & 1);  // CLK_REF/SYS_SELECTED
     case 0x40070000: { rxfull = 0; APB(0x4007003c) &= ~0x50u; return rxd; }
     case 0x40070018: return 0x80 | (rxfull ? 0 : 0x10);
+    case 0x400d0000: return (APB(b) & ~2u) | 1 << 11 | (qh == qt) << 16;
+    case 0x400d0008: return qh != qt ? qrx[qt++ & 63] : 0;
     case 0x40070040: return uart_ris() & APB(0x40070038);
     case 0x400b0024: case 0x400b0008: return us() >> 32;  case 0x400b0028: case 0x400b000c: return us();
     case 0x400b0020: return armed;  case 0x400b003c: return tintr;  case 0x400b0040: return tinte;  case 0x400b0048: return tintr & tinte;
@@ -91,10 +99,21 @@ static void io_wr(u32 a, u32 v, int n) {
     }
     return;
   }
-  if (b >= 0xd0000000u && b < 0xd0040000u) return;
+  if (b >= 0x18000000u && b < 0x1c000000u) return;     // キャッシュの掃除。まねしていないので、何もしない
+  if (b >= 0xd0000000u && b < 0xd0040000u) {
+    u32 o = gpio_out; switch (b) {
+      case 0xd0000010: gpio_out = v; break;  case 0xd0000018: gpio_out |= v; break;  case 0xd0000020: gpio_out &= ~v; break;  case 0xd0000028: gpio_out ^= v; break;
+      case 0xd0000030: gpio_oe = v; break;  case 0xd0000038: gpio_oe |= v; break;  case 0xd0000040: gpio_oe &= ~v; break;
+    }
+    for (int i = 0; i < 2; i++) if ((gpio_out & ~o) >> (6 + i) & gpio_oe >> (6 + i) & 1 && (APB(0x40028004 + (6 + i) * 8) & 31) == 5) blink[i]++;
+    return;
+  }
   if (b >= 0x50000000u && b < 0x50800000u) return;
   if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return; }
   u32 k = b >> 12 & 3; b &= ~0x3000u;
+  if (b >> 12 == 0x400e0 && n == 2) {                  // ブート RAM は、2 バイトの書き込みができる
+    u16 *p = (u16 *)&APB(b) + (a >> 1 & 1); *p = k == 1 ? *p ^ v : k == 2 ? *p | v : k == 3 ? *p & ~v : v; return;
+  }
   if (n == 1) v = (v & 255) * 0x01010101u; else if (n == 2) v = (v & 0xffff) * 0x10001u;           // 狭い書き込みは、全部の位置に写る
   if (b != 0x40070000 && k) { u32 o = (b & ~0xffu) == 0x400b0000u ? io_rd(b) : APB(b); v = k == 1 ? o ^ v : k == 2 ? o | v : o & ~v; }
   switch (b) {
@@ -102,6 +121,14 @@ static void io_wr(u32 a, u32 v, int n) {
       if (!(APB(0x40070030) & 1)) die("UART が動いていない", b);
       if ((APB(0x40028004) & 31) != 2 || APB(0x40038004) & 0x180) die("GP0 が UART の出力になっていない", APB(0x40028004));
       putchar(v & 255); if ((v & 255) == '\n') fflush(stdout); APB(0x4007003c) |= 0x20; return;
+    case 0x400d0000: if ((APB(b) ^ v) & 13) qn = 0, qt = qh; break;
+    case 0x400d0004: {                                 // フラッシュと PSRAM へ直接送る命令
+      u8 x = 0xff; int cs = (APB(0x40028004 + 47 * 8) & 31) == 9 && !(APB(0x40038004 + 47 * 4) & 0x180), q = APB(0x400d0000);
+      if (q & 0xc0 && qh == qt) qn = 0;                // 自動の CS は、続けて送った分を 1 回と数える
+      if (cs && q & 0x88) { if (!qn++) qcmd = v & 255; if (qcmd == 0x9f && qn == 6) x = 0x5d; if (qcmd == 0x9f && qn == 7) x = 0x46, psram_id = 1; if (qcmd == 0x35 && psram_id) psram_on = 1; }
+      if (q & 0x44) { if (!qn++) qcmd = v & 255; if (qn > 1) x = qcmd == 0x35 ? 2 : qcmd == 0x05 ? 0 : 0xff; }   // フラッシュの状態: 4 ビットの動作を許可済み、書き込み中ではない
+      if (!(v >> 20 & 1)) qrx[qh++ & 63] = x;
+      return; }
     case 0x40070044: APB(0x4007003c) &= ~v; return;
     case 0x40070038: APB(b) = v; return;
     case 0x400b0010: case 0x400b0014: case 0x400b0018: case 0x400b001c: alarm_[(b >> 2 & 7) - 4] = v; armed |= 1u << ((b >> 2 & 7) - 4); return;
@@ -160,7 +187,8 @@ static void tick(void) {                               // まとめて進める�
   u32 t = us();
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && (s32)(t - alarm_[i]) >= 0 && t - alarm_[i] < 100000) tintr |= 1u << i, armed &= ~(1u << i);
   for (int i = 0; i < 4; i++) if ((tintr & tinte) >> i & 1) pend[0] |= 1u << i;
-  if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { rxd = (u8)*in++; rxfull = 1; rxnext = cyc + MHZ * 87; APB(0x4007003c) |= 0x50; }
+  if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { if (*in == 1) { in++; rxnext = cyc + MHZ * 500000ull; return; }   // 文字 0x01 は、0.5 秒待つ印
+    rxd = (u8)*in++; rxfull = 1; rxnext = cyc + MHZ * 87; APB(0x4007003c) |= 0x50; }
   if (uart_ris() & APB(0x40070038)) pend[1] |= 2;
 }
 
@@ -357,16 +385,20 @@ static void t32(u32 i) {
   UNDEF(i);
 }
 int main(int ac, char **av) {
-  flash = malloc(FLASH_SZ); memset(flash, 255, FLASH_SZ); sram = malloc(SRAM_SZ); srand(1); for (u32 i = 0; i < SRAM_SZ; i++) sram[i] = rand();   // 電源を入れた直後の RAM は不定
+  flash = malloc(FLASH_SZ); memset(flash, 255, FLASH_SZ); psram = malloc(PSRAM_SZ); sram = malloc(SRAM_SZ); srand(1); for (u32 i = 0; i < PSRAM_SZ; i++) psram[i] = rand();
+  for (u32 i = 0; i < SRAM_SZ; i++) sram[i] = rand();   // 電源を入れた直後の RAM は不定
   FILE *f = fopen(av[1], "rb"); if (!f || !fread(flash, 1, FLASH_SZ, f)) return 1; fclose(f);
   double lim = ac > 2 ? atof(av[2]) : 10; if (ac > 3) { static char buf[65536]; f = fopen(av[3], "rb"); if (f) buf[fread(buf, 1, 65535, f)] = 0, fclose(f), in = buf; }
   // ブート ROM: 関数の表を引くと「0 を返すだけの関数」が出る
   u16 z[] = {0x2000, 0x4770, 0xa000 | 0, 0x4770}; memcpy(rom + 0x100, z, 4); u16 g[] = {0x4800, 0x4770}; memcpy(rom + 0x110, g, 4); u32 q = 0x101; memcpy(rom + 0x114, &q, 4);
+  APB(0x400e0000) = 0x4770;                             // ブート ROM が RAM に残す、フラッシュの準備のプログラム。戻るだけにする
+  q = 0x400e0100; memcpy(rom + 0x120, &q, 4);          // フラッシュの情報 (FD) の置き場所
   u16 h = 0x111; memcpy(rom + 0x16, &h, 2); memcpy(rom + 0x18, &h, 2); rom[0x10] = 'M'; rom[0x11] = 'u'; rom[0x12] = 2; rom[0x13] = 2;
   APB(0x40020000) = 0x1fffffff & ~(1u << 6 | 1u << 9); for (int i = 0; i < 48; i++) APB(0x40028004 + i * 8) = 31, APB(0x40038004 + i * 4) = 0x116;
   APB(0x40050004) = APB(0x40058004) = 0x2d; APB(0x40000000) = 0x20004927;  // CHIP_ID
   vtor = 0x10000000; memcpy(&r[13], flash, 4); memcpy(&r[15], flash + 4, 4); r[15] &= ~1u; sp_[0] = r[13]; r[14] = ~0u;   // vector が先頭にある前提
   actlr = 1u << 29; u64 end = lim * MHZ * 1e6;         // EXTEXCLALL が立った状態から始め、消し忘れを見つける
+  u32 romcode = 0;
   while (cyc < end) {
     if (!(cyc & 31) || sleeping) {
       tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; continue; }
@@ -376,6 +408,8 @@ int main(int ac, char **av) {
       if (e < 16) syspend &= ~(1u << e); else pend[(e - 16) / 32] &= ~(1u << (e - 16) % 32);
       enter(e, r[15]);
     }
+    if (r[15] == 0x112 && r[0] == 0x101 && romcode == 0x4446) r[0] = 0x120;   // 表の「FD」
+    if (r[15] == 0x110) romcode = r[0];
     ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
     u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
     npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
@@ -388,5 +422,5 @@ int main(int ac, char **av) {
     } else r[15] = npc;
     cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
   }
-  fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (getenv("DUMP")) dump(); return 0;
+  fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (blink[0] | blink[1]) fprintf(stderr, "。LED の点灯: GP6 %u 回、GP7 %u 回", blink[0], blink[1]); if (getenv("DUMP")) dump(); return 0;
 }
