@@ -81,7 +81,7 @@ static u32 io_rd(u32 a) {
   if (b == 0xd0000188 || b == 0xd000018c) return bell[cur];
   if (b >= 0x50200000u && b < 0x50500000u) return piord(b);
   if ((b & ~0xfffu) == 0x400b8000u) switch (b & 0xfff) { case 0x28: case 0xc: return us(); case 0x24: case 8: return us() >> 32; case 0x20: return armed1; case 0x3c: return tintr1; case 0x40: return tinte1; case 0x44: return tintr1 & tinte1; default: return (b & 0xfff) - 0x10 < 16 ? alarm1[(b >> 2) & 3] : 0; }
-  if (b == 0xd0000004) return gpio_out | 1u << 16;       // ボタン (GP16) は、押していない
+  if (b == 0xd0000004) { static int b_ = -1; if (b_ < 0) b_ = !!getenv("BTN"); return gpio_out | (b_ && us() % 1000000 < 100000 ? 0 : 1u << 16); }   // ボタン (GP16)。BTN=1 なら、1 秒に 1 回、0.1 秒押す
   if (b == 0xd0000010) return gpio_out;
   if (b == 0xd0000030) return gpio_oe;
   if (b >= 0xd0000000u && b < 0xd0040000u) return b == 0xd0000050 ? 2 : b - 0xd0000100u < 128 ? 1 : 0;   // FIFO は書ける、スピンロックは取れる

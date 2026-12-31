@@ -99,7 +99,7 @@ UF2 にするコマンドは同じです。
 |---|---|
 | 0x10000000 | 起動プログラムとデバイスツリー（256 KB） |
 | 0x10040000 | カーネル（3 MB まで。今は 1.4 MB） |
-| 0x10340000 | コマンドの romfs（2 MB まで。今は 697 KB） |
+| 0x10340000 | コマンドの romfs（2 MB まで。今は 725 KB） |
 | 0x10540000〜0x10FEFFFF | 読み書きできるディスク `/data`（10.7 MB） |
 | 0x10FF0000 | 予備（64 KB） |
 
@@ -141,9 +141,10 @@ python /data/led.py         # ファイルを動かす
 python -X heapsize=1900K /data/big.py
 ```
 
-- Python が使うメモリーは、初めは 1 MB です。`-X heapsize=` で 1900K ほどまで広げられます。それより大きいと、続いた場所が取れずに断られます。
+- Python が使うメモリーは、初めは 960 KB です。`-X heapsize=` で 1900K ほどまで広げられます。続いた場所が取れないときは、小さくして始め、`heap: 405 KB` のように大きさを知らせます。UART には、カーネルのメモリーの記録も出ます。
+- `socket` で、USB の LAN の先の PC と通信できます（TCP と UDP）。PC の番地は 192.168.7.2 です。`ssl` はありません。
 - LED とボタンは、`/sys/class/leds` と `/sys/class/gpio` のファイルを読み書きして使います。`machine.mem32` で、周辺回路のレジスターも読み書きできます。
-- スレッド、ネットワーク、`machine.Pin`、`rp2.PIO` はありません。NumPy などの、PC の Python 用のライブラリも使えません。
+- スレッド、`machine.Pin`、`rp2.PIO` はありません。NumPy などの、PC の Python 用のライブラリも使えません。
 - MMU がないので、`machine.mem32` ででたらめな番地に書くと、Linux ごと止まることがあります。
 
 ## 書き込み
@@ -164,7 +165,7 @@ BOOTSEL を押しながらつなぎ、`linux-pico2.uf2` をコピーします。
 - 自分のページは `/data/www` に置きます。`cp -r /www /data/www` で写してから変え、電源を入れ直すと、そちらが出ます。`cgi-bin` に実行できるスクリプトを置くと、開いたときに動きます。
 - ファイルは、ボードで `nc -l -p 1234 > /data/a`、PC で `nc -N 192.168.7.1 1234 < a` のように送れます。ボードの物は `/data/www` に置けば、ブラウザーで受け取れます。
 - ページにパスワードはありません。開けるのは、USB でつないだ PC だけです。
-- 今の MicroPython には、通信の機能（`socket`）を入れていません。
+- Python で作った Web サーバーの見本が `/usr/py/web.py` にあります。`python /usr/py/web.py` で始め、PC で <http://192.168.7.1:8080/> を開くと、カラー LED の色を選べ、ボタン（GP16）を押した回数が出ます。変えるときは `/data` に写します。
 - 起動の途中の文字は USB には出ません。見たいときは、下の UART を使います。USB と UART のシェルは、同時に使えます。
 - ケーブルを抜いて挿し直すと、新しいシェルになります。前のシェルで動かしていたプログラムは終わります。
 - ボードの側では、端末は `/dev/ttyGS0`、LAN は `usb0` です。起動時の設定は `user/root-rp2350b/etc/rc` にあります。
@@ -201,7 +202,7 @@ unshare -Urn bash -c 'TAP=t0 ./m33emu flash.bin 30 & sleep 3; ip addr add 192.16
 | `kernel/core1-rp2350.c` | コア 1 を起こし、文字をやり取りするドライバー（`/dev/core1`、`/dev/core1fw`） |
 | `kernel/usb-rp2350.c` | USB のドライバー（RP2350Bボード用）。Linux の USB デバイスの仕組みから使う |
 | `kernel/gadget-rp2350.c` | PC から見える形（シリアルの端末 + LAN） |
-| `user/root-rp2350b/` | RP2350Bボードの起動時の設定（DHCP、httpd）とページ |
+| `user/root-rp2350b/` | RP2350Bボードの起動時の設定（DHCP、httpd）、ページ、Python の見本（`usr/py/web.py`） |
 | `user/micropython.sh`、`user/micropython/` | MicroPython の作り方と設定（RP2350Bボード用） |
 | `kernel/mtd-rp2350.c` | フラッシュを読み書きするドライバー（RP2350Bボード用） |
 | `user/busybox-rp2350b.sh`、`.config` | RP2350Bボード用の BusyBox |

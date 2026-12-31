@@ -1,6 +1,6 @@
-# RP2350Bボードの Linux 用の MicroPython。スレッド、ネットワーク、動的リンクのない Linux で動かす
+# RP2350Bボードの Linux 用の MicroPython。スレッドと動的リンクのない Linux で動かす
 MICROPY_PY_THREAD = 0
-MICROPY_PY_SOCKET = 0
+MICROPY_PY_SOCKET = 1
 MICROPY_PY_SSL = 0
 MICROPY_PY_FFI = 0
 MICROPY_PY_BTREE = 0
