@@ -1,0 +1,392 @@
+// Pico 2 (RP2350、Arm) の模擬実行。起動プログラムと Linux の確認に使う分だけを作ってある
+//   gcc -O2 -o m33emu m33emu.c && ./m33emu flash.bin [秒] [PC へ送る文字のファイル]
+// 1 命令 = 1 サイクル (150 MHz) として数える。速さの測定には使えない。コア 0 だけ
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32; typedef uint16_t u16; typedef uint8_t u8;
+#define FLASH_SZ (4u << 20)
+#define SRAM_SZ (520u << 10)
+#define MHZ 150
+static u8 *flash, *sram, rom[32 << 10];
+static u32 r[16], sp_[2], primask, basepri, faultmask, control, N, Z, C, V, itstate, ipsr;   // sp_[0]=MSP, [1]=PSP
+static u32 apb[0x140000 / 4], vtor, shcsr, shpr[3], cpacr, ccr = 0x201, actlr, cfsr, bfar, fpccr = 0xc0000000u;
+static u32 en[2], pend[2], act[2], syspend, sysact; static u8 prio[64];
+static u32 syst_csr, syst_rvr, syst_cvr; static u64 cyc; static u32 ipc; static int excl, sleeping;
+static u32 alarm_[4], armed, tintr, tinte; static const char *in; static u32 rxd, rxfull; static u64 rxnext;
+static u32 hist[64], hp; static int trace_faults;
+#define APB(a) apb[((a) - 0x40000000u) >> 2]
+static void dump(void) {
+  fprintf(stderr, "\nirq en=%08x/%08x pend=%08x/%08x act=%08x/%08x prio0=%02x sysact=%08x shpr=%08x,%08x,%08x basepri=%02x 時計 armed=%x alarm=%u intr=%x inte=%x", en[0], en[1], pend[0], pend[1], act[0], act[1], prio[0], sysact, shpr[0], shpr[1], shpr[2], basepri, armed, alarm_[0], tintr, tinte);
+  fprintf(stderr, "\npc=%08x ipsr=%u control=%u primask=%u it=%02x cfsr=%08x bfar=%08x\n", ipc, ipsr, control, primask, itstate, cfsr, bfar);
+  for (int i = 0; i < 16; i++) fprintf(stderr, "r%-2d=%08x%c", i, r[i], i % 4 == 3 ? '\n' : ' ');
+  fprintf(stderr, "msp=%08x psp=%08x 直前:", sp_[0], sp_[1]); for (int i = 12; i; i--) fprintf(stderr, " %08x", hist[(hp - i) & 63]); fputc('\n', stderr);
+}
+static void die(const char *m, u32 v) { fflush(stdout); fprintf(stderr, "\n[emu] 止まりました: %s %08x (%.3f 秒)", m, v, cyc / (MHZ * 1e6)); dump(); exit(1); }
+#define SPI (control >> 1 & 1 & !ipsr)
+static u32 fault_ex;                                   // 命令の途中で起きた例外の番号
+static u64 us(void) { return cyc / MHZ; }
+static u32 uart_ris(void) { return APB(0x4007003c); }
+
+static u32 *memp(u32 a, int n, int wr) {
+  if (a - 0x20000000u <= SRAM_SZ - n) return (u32 *)(sram + (a - 0x20000000u));
+  if (a - 0x10000000u <= FLASH_SZ - n && !wr) return (u32 *)(flash + (a - 0x10000000u));
+  if (a <= sizeof rom - n && !wr) return (u32 *)(rom + a);
+  return 0;
+}
+static u32 io_rd(u32 a) {
+  u32 b = a & ~3u;
+  if (b >= 0xe0000000u) switch (b) {
+    case 0xe000e004: return 1;                         // ICTR: 33〜64 本
+    case 0xe000e008: return actlr;
+    case 0xe000e010: { u32 v = syst_csr; syst_csr &= ~0x10000u; return v; }
+    case 0xe000e014: return syst_rvr;  case 0xe000e018: return syst_cvr;
+    case 0xe000e100: case 0xe000e180: return en[0];  case 0xe000e104: case 0xe000e184: return en[1];
+    case 0xe000e200: case 0xe000e280: return pend[0];  case 0xe000e204: case 0xe000e284: return pend[1];
+    case 0xe000e300: return act[0];  case 0xe000e304: return act[1];
+    case 0xe000ed00: return 0x411fd210;
+    case 0xe000ed04: return ipsr | (syspend >> 14 & 1) << 28 | (__builtin_popcount(sysact) + __builtin_popcount(act[0]) + __builtin_popcount(act[1]) <= 1) << 11;   // RETTOBASE
+    case 0xe000ed08: return vtor;  case 0xe000ed0c: return 0xfa050000;  case 0xe000ed10: return 0;
+    case 0xe000ed14: return ccr;  case 0xe000ed18: return shpr[0];  case 0xe000ed1c: return shpr[1];  case 0xe000ed20: return shpr[2];
+    case 0xe000ed24: return shcsr;  case 0xe000ed28: return cfsr;  case 0xe000ed38: return bfar;  case 0xe000ed88: return cpacr;
+    case 0xe000ed40: return 0x30;  case 0xe000ed44: return 0x210;  case 0xe000ed50: return 0x00101f40;
+    case 0xe000ed78: return 0x09000003;  case 0xe000ed7c: return 0;  case 0xe000ed90: return 8 << 8;  case 0xe000ef34: return fpccr;
+    default: if (b - 0xe000e400u < 64) { u32 v; memcpy(&v, prio + (b - 0xe000e400u), 4); return v; } return 0;
+  }
+  if (b >= 0xd0000000u && b < 0xd0040000u) return b == 0xd0000050 ? 2 : b - 0xd0000100u < 128 ? 1 : 0;   // FIFO は書ける、スピンロックは取れる
+  if (b >= 0x50000000u && b < 0x50800000u) return 0;    // DMA、USB、PIO は使わない
+  if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return 0; }
+  b &= ~0x3000u;
+  switch (b) {
+    case 0x40020008: return ~APB(0x40020000);                                                    // RESET_DONE
+    case 0x40048004: return APB(0x40048000) >> 12 == 0xfab ? 0x80001000 : 0;                      // XOSC
+    case 0x40050000: case 0x40058000: return APB(b) | ((APB(b + 4) & 0x21) ? 0 : 1u << 31);       // PLL LOCK
+    case 0x40010038: return 1u << (APB(0x40010030) & 3);  case 0x40010044: return 1u << (APB(0x4001003c) & 1);  // CLK_REF/SYS_SELECTED
+    case 0x40070000: { rxfull = 0; APB(0x4007003c) &= ~0x50u; return rxd; }
+    case 0x40070018: return 0x80 | (rxfull ? 0 : 0x10);
+    case 0x40070040: return uart_ris() & APB(0x40070038);
+    case 0x400b0024: case 0x400b0008: return us() >> 32;  case 0x400b0028: case 0x400b000c: return us();
+    case 0x400b0020: return armed;  case 0x400b003c: return tintr;  case 0x400b0040: return tinte;  case 0x400b0048: return tintr & tinte;
+  }
+  if (b >= 0x400e080cu && b < 0x400e082cu) return 1;   // ブート RAM のロックは、いつも取れる
+  if (b >= 0x40108000u && b < 0x40108048u && (b - 0x40108000u) % 12 == 0) return APB(b) | (APB(b) & 1) << 1;   // TICKS が動作中
+  return APB(b);
+}
+static void io_wr(u32 a, u32 v, int n) {
+  u32 b = a & ~3u;
+  if (b >= 0xe0000000u) {
+    if (b - 0xe000e400u < 64) { memcpy(prio + (a - 0xe000e400u), &v, n); return; }
+    if (n == 1 && b - 0xe000ed18u < 12) { ((u8 *)shpr)[a - 0xe000ed18u] = v; return; }
+    switch (b) {
+      case 0xe000e008: actlr = v; return;
+      case 0xe000e010: syst_csr = v & 7; return;  case 0xe000e014: syst_rvr = v & 0xffffff; return;  case 0xe000e018: syst_cvr = 0; return;
+      case 0xe000e100: en[0] |= v; return;  case 0xe000e104: en[1] |= v; return;  case 0xe000e180: en[0] &= ~v; return;  case 0xe000e184: en[1] &= ~v; return;
+      case 0xe000e200: pend[0] |= v; return;  case 0xe000e204: pend[1] |= v; return;  case 0xe000e280: pend[0] &= ~v; return;  case 0xe000e284: pend[1] &= ~v; return;
+      case 0xe000ed04: if (v >> 28 & 1) syspend |= 1 << 14; if (v >> 27 & 1) syspend &= ~(1u << 14); return;
+      case 0xe000ed08: if (v & 127) die("VTOR のそろえ方", v); vtor = v; return;
+      case 0xe000ed0c: if (v >> 16 == 0x5fa && v & 4) { fflush(stdout); fprintf(stderr, "\n[emu] ソフトウェアのリセット\n"); exit(0); } return;
+      case 0xe000ed14: ccr = v | 0x200; return;  case 0xe000ed18: shpr[0] = v; return;  case 0xe000ed1c: shpr[1] = v; return;  case 0xe000ed20: shpr[2] = v; return;
+      case 0xe000ed24: shcsr = v; return;  case 0xe000ed28: cfsr &= ~v; return;  case 0xe000ed88: cpacr = v; return;  case 0xe000ef34: fpccr = v; return;
+    }
+    return;
+  }
+  if (b >= 0xd0000000u && b < 0xd0040000u) return;
+  if (b >= 0x50000000u && b < 0x50800000u) return;
+  if (b < 0x40000000u || b >= 0x40140000u) { bfar = a; cfsr |= 0x8200; fault_ex = 5; return; }
+  u32 k = b >> 12 & 3; b &= ~0x3000u;
+  if (n == 1) v = (v & 255) * 0x01010101u; else if (n == 2) v = (v & 0xffff) * 0x10001u;           // 狭い書き込みは、全部の位置に写る
+  if (b != 0x40070000 && k) { u32 o = (b & ~0xffu) == 0x400b0000u ? io_rd(b) : APB(b); v = k == 1 ? o ^ v : k == 2 ? o | v : o & ~v; }
+  switch (b) {
+    case 0x40070000:
+      if (!(APB(0x40070030) & 1)) die("UART が動いていない", b);
+      if ((APB(0x40028004) & 31) != 2 || APB(0x40038004) & 0x180) die("GP0 が UART の出力になっていない", APB(0x40028004));
+      putchar(v & 255); if ((v & 255) == '\n') fflush(stdout); APB(0x4007003c) |= 0x20; return;
+    case 0x40070044: APB(0x4007003c) &= ~v; return;
+    case 0x40070038: APB(b) = v; return;
+    case 0x400b0010: case 0x400b0014: case 0x400b0018: case 0x400b001c: alarm_[(b >> 2 & 7) - 4] = v; armed |= 1u << ((b >> 2 & 7) - 4); return;
+    case 0x400b0020: armed &= ~v; return;  case 0x400b003c: tintr &= ~v; return;  case 0x400b0040: tinte = v; return;
+  }
+  APB(b) = v;
+}
+static u32 rd(u32 a, int n) {
+  u8 *p = (u8 *)memp(a, n, 0); if (!p) { if (a & (n - 1)) die("周辺回路へのそろっていないアクセス", a); u32 v = io_rd(a) >> (a & 3) * 8; return n == 4 ? v : v & ((1u << n * 8) - 1); }
+  u32 v = 0; memcpy(&v, p, n); return v;
+}
+static u32 exrd(u32 a, int n) {                       // 排他の読み込み。外へ出す設定だと、SRAM 以外では成功しない
+  if (actlr >> 29 & 1 && a - 0x20000000u >= SRAM_SZ) die("SRAM の外の LDREX", a);
+  excl = 1; return rd(a, n);
+}
+static void wr(u32 a, u32 v, int n) { u8 *p = (u8 *)memp(a, n, 1); if (p) memcpy(p, &v, n); else io_wr(a, v, n); }
+
+// ---- 例外
+static int exprio(int e) { return e == 2 ? -2 : e == 3 ? -1 : e < 16 ? ((u8 *)shpr)[e - 4] & 0xf0 : prio[e - 16] & 0xf0; }
+static int curprio(void) {
+  int p = 256; for (int e = 2; e < 16; e++) if (sysact >> e & 1 && exprio(e) < p) p = exprio(e);
+  for (int i = 0; i < 64; i++) if (act[i / 32] >> i % 32 & 1 && exprio(16 + i) < p) p = exprio(16 + i);
+  if (basepri && (int)(basepri & 0xf0) < p) p = basepri & 0xf0;
+  if (primask && p > 0) p = 0;
+  if (faultmask && p > -1) p = -1;
+  return p;
+}
+static u32 xpsr(void) { return N << 31 | Z << 30 | C << 29 | V << 28 | (itstate & 3) << 25 | (itstate >> 2) << 10 | 1u << 24 | ipsr; }
+static void setpsr(u32 v) { N = v >> 31; Z = v >> 30 & 1; C = v >> 29 & 1; V = v >> 28 & 1; itstate = (v >> 25 & 3) | (v >> 10 & 63) << 2; }
+static void enter(int e, u32 ret) {
+  int psp = SPI; sp_[psp] = r[13]; u32 sp = sp_[psp], al = sp >> 2 & 1; sp = (sp & ~7u) - 32;
+  u32 f[8] = {r[0], r[1], r[2], r[3], r[12], r[14], ret, xpsr() | al << 9}; for (int i = 0; i < 8; i++) wr(sp + i * 4, f[i], 4);
+  if (fault_ex) die("例外の入り口でスタックに書けない", sp);
+  sp_[psp] = sp; r[14] = 0xffffffe1u | 0x10 | (ipsr ? 0 : 8) | (psp ? 4 : 0) | 0;
+  ipsr = e; if (e < 16) sysact |= 1u << e; else act[(e - 16) / 32] |= 1u << (e - 16) % 32;
+  control &= ~2u; itstate = 0; excl = 0; r[13] = sp_[0]; r[15] = rd(vtor + e * 4, 4); if (!(r[15] & 1)) die("例外の飛び先", r[15]); r[15] &= ~1u; sleeping = 0;
+}
+static void leave(u32 lr) {
+  if ((lr | 0xc) != 0xfffffffd) die("EXC_RETURN", lr);
+  int e = ipsr; if (e < 16) sysact &= ~(1u << e); else act[(e - 16) / 32] &= ~(1u << (e - 16) % 32);
+  if (e != 2) faultmask = 0;
+  sp_[0] = r[13]; int psp = lr >> 2 & 1; u32 sp = sp_[psp], f[8]; for (int i = 0; i < 8; i++) f[i] = rd(sp + i * 4, 4);
+  if (fault_ex) die("例外の出口でスタックを読めない", sp);
+  sp_[psp] = sp + 32 + (f[7] >> 9 & 1) * 4; ipsr = f[7] & 511; control = (control & ~2u) | psp << 1;
+  if ((lr >> 3 & 1) != !ipsr) die("例外から戻る先のモード", lr);
+  r[0] = f[0]; r[1] = f[1]; r[2] = f[2]; r[3] = f[3]; r[12] = f[4]; r[14] = f[5]; r[15] = f[6] & ~1u; setpsr(f[7]); excl = 0;
+  r[13] = sp_[psp];
+}
+static int pickirq(void) {
+  int best = 0, bp = 256;
+  if (syspend) for (int e = 2; e < 16; e++) if (syspend >> e & 1 && exprio(e) < bp) bp = exprio(e), best = e;
+  for (int w = 0; w < 2; w++) if (pend[w] & en[w]) for (int i = 0; i < 32; i++) if ((pend[w] & en[w]) >> i & 1 && exprio(16 + w * 32 + i) < bp) bp = exprio(16 + w * 32 + i), best = 16 + w * 32 + i;
+  return best && bp < (basepri || primask || faultmask || ipsr ? curprio() : 256) ? best : 0;
+}
+static void tick(void) {                               // まとめて進める周辺回路
+  u32 t = us();
+  for (int i = 0; i < 4; i++) if (armed >> i & 1 && (s32)(t - alarm_[i]) >= 0 && t - alarm_[i] < 100000) tintr |= 1u << i, armed &= ~(1u << i);
+  for (int i = 0; i < 4; i++) if ((tintr & tinte) >> i & 1) pend[0] |= 1u << i;
+  if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { rxd = (u8)*in++; rxfull = 1; rxnext = cyc + MHZ * 87; APB(0x4007003c) |= 0x50; }
+  if (uart_ris() & APB(0x40070038)) pend[1] |= 2;
+}
+
+// ---- 命令
+static void nz(u32 v) { N = v >> 31; Z = !v; }
+static u32 addc(u32 a, u32 b, u32 c, int s) { u64 u = (u64)a + b + c; u32 x = u; if (s) { nz(x); C = u >> 32; V = (~(a ^ b) & (a ^ x)) >> 31; } return x; }
+static u32 shc;                                        // シフトの桁あふれ
+static u32 shift(u32 v, int t, u32 n) {
+  shc = C; if (!n) return v;
+  switch (t) {
+    case 0: shc = n <= 32 ? (v >> (32 - n)) & 1 : 0; return n < 32 ? v << n : 0;
+    case 1: shc = n <= 32 ? v >> (n - 1) & 1 : 0; return n < 32 ? v >> n : 0;
+    case 2: if (n > 31) n = 32; shc = (u32)((s32)v >> (n - 1)) & 1; return n == 32 ? (u32)((s32)v >> 31) : (u32)((s32)v >> n);
+    default: n &= 31; if (n) v = v >> n | v << (32 - n); shc = v >> 31; return v;
+  }
+}
+static u32 shimm(u32 v, int t, u32 n) { if (!n) { if (t == 1 || t == 2) n = 32; else if (t == 3) { shc = v & 1; return v >> 1 | C << 31; } } return shift(v, t, n); }
+static u32 expimm(u32 i) {
+  u32 b = i & 255; shc = C;
+  if (i >> 10 == 0) switch (i >> 8 & 3) { case 0: return b; case 1: return b << 16 | b; case 2: return b << 24 | b << 8; default: return b * 0x01010101u; }
+  u32 v = 128 | (i & 127), n = i >> 7; v = v >> n | v << (32 - n); shc = v >> 31; return v;
+}
+static int cond(int c) {
+  int t; switch (c >> 1) { case 0: t = Z; break; case 1: t = C; break; case 2: t = N; break; case 3: t = V; break; case 4: t = C && !Z; break; case 5: t = N == V; break; case 6: t = N == V && !Z; break; default: return 1; }
+  return t ^ (c & 1);
+}
+static u32 npc;
+static void bx(u32 a) { if (a >= 0xffffff00u && ipsr) { leave(a); npc = r[15]; return; } if (!(a & 1)) die("Arm 状態への分岐", a); npc = a & ~1u; }
+static void setr(int d, u32 v) { if (d == 15) bx(v | 1); else r[d] = d == 13 ? v & ~3u : v; }
+static void ldr15(int d, u32 v) { if (d == 15) bx(v); else r[d] = v; }
+#define UNDEF(x) do { cfsr |= 1 << 16; if (!(shcsr >> 18 & 1)) die("未対応の命令", x); if (!trace_faults++) fprintf(stderr, "\n[emu] 未対応の命令 %08x pc=%08x\n", x, ipc); fault_ex = 6; return; } while (0)
+static u32 mrs(int s) {
+  switch (s) { case 0 ... 3: return xpsr() & (s == 0 || s == 2 ? 0xf8000000u : 0xf80001ffu); case 5: case 7: return ipsr;
+    case 8: return SPI ? sp_[0] : r[13]; case 9: return SPI ? r[13] : sp_[1]; case 10: case 11: return 0; case 16: return primask; case 17: return basepri; case 19: return faultmask; case 20: return control; } return 0;
+}
+static void msr(int s, u32 v) {
+  if (s < 4) { N = v >> 31; Z = v >> 30 & 1; C = v >> 29 & 1; V = v >> 28 & 1; return; }
+  if (!ipsr && control & 1) return;
+  switch (s) { case 8: if (SPI) sp_[0] = v; else r[13] = v; break; case 9: if (SPI) r[13] = v; else sp_[1] = v; break; case 16: primask = v & 1; break;
+    case 17: basepri = v & 255; break; case 18: if ((v & 255) && (!basepri || (v & 255) < basepri)) basepri = v & 255; break; case 19: faultmask = v & 1; break;
+    case 20: if (!ipsr) { sp_[SPI] = r[13]; control = v & 3; r[13] = sp_[SPI]; } else control = (control & 2) | (v & 1); break; }
+}
+static u32 rot(u32 v, int n) { n &= 31; return n ? v >> n | v << (32 - n) : v; }
+static u32 ext(int op, u32 v) { switch (op) { case 0: return (s32)(int16_t)v; case 1: return v & 0xffff; case 2: return ((u32)(int8_t)(v >> 16) & 0xffff) << 16 | ((u32)(int8_t)v & 0xffff); case 3: return v & 0xff00ff; case 4: return (s32)(int8_t)v; default: return v & 255; } }
+
+static void t16(u32 i, int s) {                        // s = フラグを変える (IT の外)
+  u32 a, v; int d = i & 7, n = i >> 3 & 7, m = i >> 6 & 7, k = i >> 8 & 7;
+  switch (i >> 11) {
+    case 0: case 1: case 2: v = shimm(r[n], i >> 11, i >> 6 & 31); r[d] = v; if (s) nz(v), C = shc; return;
+    case 3: v = i >> 10 & 1 ? (u32)m : r[m]; r[d] = i >> 9 & 1 ? addc(r[n], ~v, 1, s) : addc(r[n], v, 0, s); return;
+    case 4: r[k] = i & 255; if (s) nz(r[k]); return;  case 5: addc(r[k], ~(i & 255), 1, 1); return;
+    case 6: r[k] = addc(r[k], i & 255, 0, s); return;  case 7: r[k] = addc(r[k], ~(i & 255), 1, s); return;
+    case 8:
+      if (!(i >> 10 & 1)) {
+        u32 x = r[d], y = r[n];
+        switch (i >> 6 & 15) {
+          case 0: v = x & y; break;  case 1: v = x ^ y; break;
+          case 2: case 3: case 4: case 7: v = shift(x, (i >> 6 & 15) == 7 ? 3 : (i >> 6 & 15) - 2, y & 255); r[d] = v; if (s) nz(v), C = shc; return;
+          case 5: r[d] = addc(x, y, C, s); return;  case 6: r[d] = addc(x, ~y, C, s); return;
+          case 8: nz(x & y); return;  case 9: r[d] = addc(~y, 0, 1, s); return;  case 10: addc(x, ~y, 1, 1); return;  case 11: addc(x, y, 0, 1); return;
+          case 12: v = x | y; break;  case 13: v = x * y; break;  case 14: v = x & ~y; break;  default: v = ~y;
+        }
+        r[d] = v; if (s) nz(v); return;
+      }
+      d |= i >> 4 & 8; m = i >> 3 & 15; v = m == 15 ? ipc + 4 : r[m];
+      switch (i >> 8 & 3) {
+        case 0: setr(d, (d == 15 ? ipc + 4 : r[d]) + v); return;  case 1: addc(r[d], ~v, 1, 1); return;  case 2: setr(d, v); return;
+        default: if (i >> 7 & 1) r[14] = npc | 1; bx(v); return;
+      }
+    case 9: r[k] = rd((ipc + 4 & ~3u) + (i & 255) * 4, 4); return;
+    case 10: case 11: a = r[n] + r[m];
+      switch (i >> 9 & 7) { case 0: wr(a, r[d], 4); return; case 1: wr(a, r[d], 2); return; case 2: wr(a, r[d], 1); return; case 3: v = (s32)(int8_t)rd(a, 1); break;
+        case 4: v = rd(a, 4); break; case 5: v = rd(a, 2); break; case 6: v = rd(a, 1); break; default: v = (s32)(int16_t)rd(a, 2); } if (!fault_ex) r[d] = v; return;
+    case 12: wr(r[n] + (i >> 6 & 31) * 4, r[d], 4); return;  case 13: v = rd(r[n] + (i >> 6 & 31) * 4, 4); if (!fault_ex) r[d] = v; return;
+    case 14: wr(r[n] + (i >> 6 & 31), r[d], 1); return;  case 15: v = rd(r[n] + (i >> 6 & 31), 1); if (!fault_ex) r[d] = v; return;
+    case 16: wr(r[n] + (i >> 6 & 31) * 2, r[d], 2); return;  case 17: v = rd(r[n] + (i >> 6 & 31) * 2, 2); if (!fault_ex) r[d] = v; return;
+    case 18: wr(r[13] + (i & 255) * 4, r[k], 4); return;  case 19: r[k] = rd(r[13] + (i & 255) * 4, 4); return;
+    case 20: r[k] = (ipc + 4 & ~3u) + (i & 255) * 4; return;  case 21: r[k] = r[13] + (i & 255) * 4; return;
+    case 22: case 23:
+      if ((i & 0xf500) == 0xb100) { if ((r[d] != 0) == (i >> 11 & 1)) npc = ipc + 4 + ((i >> 3 & 31) << 1 | (i >> 9 & 1) << 6); return; }
+      switch (i >> 8 & 15) {
+        case 0: r[13] += (i >> 7 & 1 ? -1 : 1) * (i & 127) * 4; return;
+        case 2: v = r[n]; r[d] = (i >> 6 & 3) == 0 ? (u32)(int16_t)v : (i >> 6 & 3) == 1 ? (u32)(int8_t)v : (i >> 6 & 3) == 2 ? v & 0xffff : v & 255; return;
+        case 4: case 5: { u32 l = i & 255, c = __builtin_popcount(l) + (i >> 8 & 1); a = r[13] - c * 4; u32 q = a; for (int j = 0; j < 8; j++) if (l >> j & 1) wr(q, r[j], 4), q += 4; if (i >> 8 & 1) wr(q, r[14], 4); r[13] = a; return; }
+        case 6: if ((i & 0xffe8) == 0xb660) { if (ipsr || !(control & 1)) { if (i & 2) primask = i >> 4 & 1; if (i & 1) faultmask = i >> 4 & 1; } return; } UNDEF(i);
+        case 10: v = r[n]; if ((i >> 6 & 3) == 0) v = __builtin_bswap32(v); else if ((i >> 6 & 3) == 1) v = rot(__builtin_bswap32(v), 16); else if ((i >> 6 & 3) == 3) v = (s32)(int16_t)__builtin_bswap16(v); else UNDEF(i); r[d] = v; return;
+        case 12: case 13: { u32 l = i & 255; a = r[13]; for (int j = 0; j < 8; j++) if (l >> j & 1) r[j] = rd(a, 4), a += 4; u32 t = 0; if (i >> 8 & 1) t = rd(a, 4), a += 4; r[13] = a; if (i >> 8 & 1) bx(t); return; }
+        case 14: die("BKPT", i & 255);
+        case 15: if (i & 15) { itstate = i & 255; return; } if ((i >> 4 & 15) == 3 || (i >> 4 & 15) == 2) sleeping = (i >> 4 & 15) == 3; return;
+      } UNDEF(i);
+    case 24: a = r[k]; for (int j = 0; j < 8; j++) if (i >> j & 1) wr(a, r[j], 4), a += 4; r[k] = a; return;
+    case 25: a = r[k]; for (int j = 0; j < 8; j++) if (i >> j & 1) { v = rd(a, 4); if (fault_ex) return; r[j] = v; a += 4; } if (!(i >> k & 1)) r[k] = a; return;
+    case 26: case 27: k = i >> 8 & 15; if (k == 14) UNDEF(i); if (k == 15) { fault_ex = 11; return; } if (cond(k)) npc = ipc + 4 + (s32)(int8_t)i * 2; return;
+    case 28: npc = ipc + 4 + ((s32)(i << 21) >> 20); return;
+  } UNDEF(i);
+}
+static u32 dp(int op, u32 a, u32 b, int s, int d, int n) {
+  u32 v; switch (op) {
+    case 0: v = a & b; break;  case 1: v = a & ~b; break;  case 2: v = n == 15 ? b : a | b; break;  case 3: v = n == 15 ? ~b : a | ~b; break;  case 4: v = a ^ b; break;
+    case 8: return addc(a, b, 0, s);  case 10: return addc(a, b, C, s);  case 11: return addc(a, ~b, C, s);  case 13: return addc(a, ~b, 1, s);  case 14: return addc(~a, b, 1, s);
+    default: fault_ex = 6; cfsr |= 1 << 16; return 0; }
+  if (s) nz(v), C = shc; return v;
+}
+static void t32(u32 i) {
+  int n = i >> 16 & 15, d = i >> 8 & 15, t = i >> 12 & 15, m = i & 15; u32 a, v;
+  if ((i >> 25 & 0x7f) == 0x74) {                      // 複数の読み書き、2 語、排他、表の分岐
+    if (!(i >> 22 & 1)) {
+      int L = i >> 20 & 1, W = i >> 21 & 1, dec = (i >> 23 & 3) == 2; u32 l = i & 0xffff, c = __builtin_popcount(l), base = r[n];
+      if ((i >> 23 & 3) == 0 || (i >> 23 & 3) == 3) UNDEF(i);
+      a = dec ? base - c * 4 : base; u32 end = dec ? a : base + c * 4, pcv = 0;
+      for (int j = 0; j < 16; j++) if (l >> j & 1) { if (L) { v = rd(a, 4); if (fault_ex) return; if (j == 15) pcv = v; else if (j == 13) UNDEF(i); else r[j] = v; } else { wr(a, r[j], 4); if (fault_ex) return; } a += 4; }
+      if (W && !(L && l >> n & 1)) r[n] = end;
+      if (L && l >> 15) bx(pcv); return;
+    }
+    if (!(i >> 24 & 1) && !(i >> 21 & 1)) {
+      if (!(i >> 23 & 1)) {                            // LDREX/STREX (語)、TT
+        if (t == 15) { r[d] = 1u << 22; return; }      // TT: いつもセキュア側
+        a = r[n] + (i & 255) * 4; if (i >> 20 & 1) { v = exrd(a, 4); if (!fault_ex) r[t] = v; } else { if (excl) { wr(a, r[t], 4); r[d] = 0; } else r[d] = 1; excl = 0; } return;
+      }
+      int o = i >> 4 & 15, L = i >> 20 & 1; a = r[n];
+      if (o < 2 && L) { v = o ? rd((n == 15 ? ipc + 4 : a) + r[m] * 2, 2) : rd((n == 15 ? ipc + 4 : a) + r[m], 1); npc = ipc + 4 + v * 2; return; }
+      int z = 1 << (o & 3); if ((o & 3) == 3) UNDEF(i);
+      if (o < 8) { if (o < 4) UNDEF(i); if (L) { v = exrd(a, z); if (!fault_ex) r[t] = v; } else { if (excl) wr(a, r[t], z), r[m] = 0; else r[m] = 1; excl = 0; } return; }
+      if (o < 12) { if (L) { v = rd(a, z); if (!fault_ex) r[t] = v; } else wr(a, r[t], z); return; }          // LDA/STL
+      if (L) { v = exrd(a, z); if (!fault_ex) r[t] = v; } else { if (excl) wr(a, r[t], z), r[m] = 0; else r[m] = 1; excl = 0; } return;
+    }
+    u32 off = (i & 255) * 4, b = n == 15 ? ipc + 4 & ~3u : r[n], x = i >> 23 & 1 ? b + off : b - off; a = i >> 24 & 1 ? x : b;       // LDRD/STRD
+    if (a & 3) die("LDRD/STRD のそろえ方", a);
+    if (i >> 20 & 1) { v = rd(a, 4); u32 w = rd(a + 4, 4); if (fault_ex) return; r[t] = v; r[d] = w; } else wr(a, r[t], 4), wr(a + 4, r[d], 4);
+    if (i >> 21 & 1 && !fault_ex) r[n] = x; return;
+  }
+  if ((i >> 25 & 0x7f) == 0x75) {                      // レジスターの計算
+    int op = i >> 21 & 15, s = i >> 20 & 1; u32 b = shimm(r[m], i >> 4 & 3, (i >> 10 & 0x1c) | (i >> 6 & 3)); if (op == 6) { r[d] = i >> 5 & 1 ? (r[n] & 0xffff0000u) | (b & 0xffff) : (b & 0xffff0000u) | (r[n] & 0xffff); return; }
+    v = dp(op, n == 15 ? 0 : r[n], b, s, d, n); if (fault_ex) UNDEF(i); if (!(d == 15 && s)) setr(d, v); return;
+  }
+  if ((i >> 27) == 0x1e && !(i >> 15 & 1)) {
+    u32 imm = (i >> 15 & 0x800) | (i >> 4 & 0x700) | (i & 255);
+    if (!(i >> 25 & 1)) { u32 b = expimm(imm); int s = i >> 20 & 1; v = dp(i >> 21 & 15, n == 15 ? 0 : r[n], b, s, d, n); if (fault_ex) UNDEF(i); if (!(d == 15 && s)) setr(d, v); return; }
+    u32 b = n == 15 ? ipc + 4 & ~3u : r[n], w = i & 31, l = (i >> 10 & 0x1c) | (i >> 6 & 3);
+    switch (i >> 20 & 31) {
+      case 0: r[d] = b + imm; return;  case 10: r[d] = b - imm; return;  case 4: r[d] = imm | n << 12; return;  case 12: r[d] = (r[d] & 0xffff) | (imm | n << 12) << 16; return;
+      case 20: r[d] = (s32)(r[n] << (31 - l - w)) >> (31 - w); return;  case 28: r[d] = r[n] << (31 - l - w) >> (31 - w); return;
+      case 22: { u32 k = (w - l == 31 ? ~0u : (1u << (w - l + 1)) - 1) << l; r[d] = (r[d] & ~k) | ((n == 15 ? 0 : r[n] << l) & k); return; }
+      case 16: case 18: case 24: case 26: { u32 x = shift(r[n], i >> 21 & 1 ? 2 : 0, l); int sg = !(i >> 23 & 1); if (sg) { s32 hi = (1 << w) - 1, lo = -(1 << w); s32 y = x; r[d] = y > hi ? hi : y < lo ? lo : y; } else { u32 hi = (1u << w) - 1; s32 y = x; r[d] = y < 0 ? 0 : (u32)y > hi ? hi : (u32)y; } return; }
+    } UNDEF(i);
+  }
+  if ((i >> 27) == 0x1e) {                             // 分岐と制御
+    if (i >> 12 & 1 || i >> 14 & 1) {
+      if (!(i >> 12 & 1)) UNDEF(i);
+      u32 S = i >> 26 & 1, j1 = i >> 13 & 1, j2 = i >> 11 & 1; s32 o = (s32)((S << 24 | (!(j1 ^ S)) << 23 | (!(j2 ^ S)) << 22 | (i >> 16 & 0x3ff) << 12 | (i & 0x7ff) << 1) << 7) >> 7;
+      if (i >> 14 & 1) r[14] = npc | 1; npc = ipc + 4 + o; return;
+    }
+    if ((i >> 23 & 7) != 7) { s32 o = (s32)((i >> 26 & 1) << 20 | (i >> 11 & 1) << 19 | (i >> 13 & 1) << 18 | (i >> 16 & 63) << 12 | (i & 0x7ff) << 1) << 11 >> 11; if (cond(i >> 22 & 15)) npc = ipc + 4 + o; return; }
+    switch (i >> 20 & 0x7f) {
+      case 0x38: case 0x39: msr(i & 255, r[n]); return;  case 0x3e: case 0x3f: r[d] = mrs(i & 255); return;
+      case 0x3a: if ((i & 0xff) == 3) sleeping = 1; return;
+      case 0x3b: if ((i >> 4 & 15) == 2) excl = 0; return;                                 // CLREX、DSB、DMB、ISB
+    } UNDEF(i);
+  }
+  if ((i >> 25 & 0x7f) == 0x7c) {                      // 1 つの読み書き
+    int z = 1 << (i >> 21 & 3), L = i >> 20 & 1, sg = i >> 24 & 1; if (z == 8) UNDEF(i); u32 b = r[n], x = 0; int wb = 0;
+    if (n == 15) { b = ipc + 4 & ~3u; a = i >> 23 & 1 ? b + (i & 0xfff) : b - (i & 0xfff); }
+    else if (i >> 23 & 1) a = b + (i & 0xfff);
+    else if (!(i >> 11 & 1)) { if (i >> 6 & 63) UNDEF(i); a = b + (r[m] << (i >> 4 & 3)); }
+    else { x = i >> 9 & 1 ? b + (i & 255) : b - (i & 255); wb = i >> 8 & 1; a = i >> 10 & 1 ? x : b; }
+    if (!L) { wr(a, r[t], z); if (wb && !fault_ex) r[n] = x; return; }
+    if (t == 15 && z != 4) return;                     // PLD
+    v = rd(a, z); if (fault_ex) return; if (sg) v = z == 1 ? (u32)(int8_t)v : (u32)(int16_t)v; if (wb) r[n] = x; ldr15(t, v); return;
+  }
+  if ((i >> 24) == 0xfa) {
+    if (!(i >> 23 & 1) && !(i >> 7 & 1)) { v = shift(r[n], i >> 21 & 3, r[m] & 255); r[d] = v; if (i >> 20 & 1) nz(v), C = shc; return; }
+    if (!(i >> 23 & 1)) { v = ext(i >> 20 & 7, rot(r[m], (i >> 4 & 3) * 8)); if (n != 15) v = (i >> 20 & 7) == 2 || (i >> 20 & 7) == 3 ? ((r[n] + v) & 0xffff) | ((r[n] & 0xffff0000u) + (v & 0xffff0000u)) : r[n] + v; r[d] = v; return; }
+    v = r[m]; switch ((i >> 20 & 7) << 4 | (i >> 4 & 15)) {
+      case 0x18: r[d] = __builtin_bswap32(v); return;  case 0x19: r[d] = rot(__builtin_bswap32(v), 16); return;
+      case 0x1a: { u32 x = 0; for (int j = 0; j < 32; j++) x |= (v >> j & 1) << (31 - j); r[d] = x; return; }
+      case 0x1b: r[d] = (s32)(int16_t)__builtin_bswap16(v); return;  case 0x38: r[d] = v ? __builtin_clz(v) : 32; return;
+    } UNDEF(i);
+  }
+  if ((i >> 23) == 0x1f6) {
+    if ((i >> 20 & 7) == 0) { v = r[n] * r[m]; r[d] = t == 15 ? v : i >> 4 & 1 ? r[t] - v : r[t] + v; return; }
+    if ((i >> 20 & 7) == 1) { s32 x = (int16_t)(r[n] >> (i >> 5 & 1) * 16), y = (int16_t)(r[m] >> (i >> 4 & 1) * 16); r[d] = x * y + (t == 15 ? 0 : r[t]); return; }
+    UNDEF(i);
+  }
+  if ((i >> 23) == 0x1f7) {
+    u64 x; switch ((i >> 20 & 7) << 4 | (i >> 4 & 15)) {
+      case 0x00: x = (u64)((int64_t)(s32)r[n] * (s32)r[m]); break;  case 0x20: x = (u64)r[n] * r[m]; break;
+      case 0x40: x = (u64)((int64_t)(s32)r[n] * (s32)r[m]) + ((u64)r[d] << 32 | r[t]); break;  case 0x60: x = (u64)r[n] * r[m] + ((u64)r[d] << 32 | r[t]); break;
+      case 0x66: x = (u64)r[n] * r[m] + r[d] + r[t]; break;
+      case 0x1f: r[d] = r[m] ? r[m] == ~0u && r[n] == 0x80000000u ? r[n] : (u32)((s32)r[n] / (s32)r[m]) : 0; return;  case 0x3f: r[d] = r[m] ? r[n] / r[m] : 0; return;
+      default: UNDEF(i);
+    } r[t] = x; r[d] = x >> 32; return;
+  }
+  if ((i & 0xec000000u) == 0xec000000u && (i >> 8 & 15) < 8 && cpacr >> (i >> 7 & 30) & 3) return;   // GPIO や DCP のコプロセッサーは、何もしない
+  UNDEF(i);
+}
+int main(int ac, char **av) {
+  flash = malloc(FLASH_SZ); memset(flash, 255, FLASH_SZ); sram = malloc(SRAM_SZ); srand(1); for (u32 i = 0; i < SRAM_SZ; i++) sram[i] = rand();   // 電源を入れた直後の RAM は不定
+  FILE *f = fopen(av[1], "rb"); if (!f || !fread(flash, 1, FLASH_SZ, f)) return 1; fclose(f);
+  double lim = ac > 2 ? atof(av[2]) : 10; if (ac > 3) { static char buf[65536]; f = fopen(av[3], "rb"); if (f) buf[fread(buf, 1, 65535, f)] = 0, fclose(f), in = buf; }
+  // ブート ROM: 関数の表を引くと「0 を返すだけの関数」が出る
+  u16 z[] = {0x2000, 0x4770, 0xa000 | 0, 0x4770}; memcpy(rom + 0x100, z, 4); u16 g[] = {0x4800, 0x4770}; memcpy(rom + 0x110, g, 4); u32 q = 0x101; memcpy(rom + 0x114, &q, 4);
+  u16 h = 0x111; memcpy(rom + 0x16, &h, 2); memcpy(rom + 0x18, &h, 2); rom[0x10] = 'M'; rom[0x11] = 'u'; rom[0x12] = 2; rom[0x13] = 2;
+  APB(0x40020000) = 0x1fffffff & ~(1u << 6 | 1u << 9); for (int i = 0; i < 48; i++) APB(0x40028004 + i * 8) = 31, APB(0x40038004 + i * 4) = 0x116;
+  APB(0x40050004) = APB(0x40058004) = 0x2d; APB(0x40000000) = 0x20004927;  // CHIP_ID
+  vtor = 0x10000000; memcpy(&r[13], flash, 4); memcpy(&r[15], flash + 4, 4); r[15] &= ~1u; sp_[0] = r[13]; r[14] = ~0u;   // vector が先頭にある前提
+  actlr = 1u << 29; u64 end = lim * MHZ * 1e6;         // EXTEXCLALL が立った状態から始め、消し忘れを見つける
+  while (cyc < end) {
+    if (!(cyc & 31) || sleeping) {
+      tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; continue; }
+      sleeping = 0;
+    }
+    int e; if ((syspend || pend[0] & en[0] || pend[1] & en[1]) && (e = pickirq())) {
+      if (e < 16) syspend &= ~(1u << e); else pend[(e - 16) / 32] &= ~(1u << (e - 16) % 32);
+      enter(e, r[15]);
+    }
+    ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
+    u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
+    npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
+    if (run) { if (big) t32(i); else t16(i, s); }
+    if (it & 15 && itstate == it) itstate = it & 7 ? (it & 0xe0) | (it << 1 & 31) : 0;
+    if (fault_ex) {
+      int x = fault_ex; fault_ex = 0; if (x != 11 && !(shcsr >> (x == 5 ? 17 : 18) & 1)) die("例外 (HardFault)", x);
+      if (exprio(x) >= curprio()) die("この優先度では受けられない例外", x);
+      if (x != 11) itstate = it; enter(x, x == 11 ? npc : ipc);
+    } else r[15] = npc;
+    cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
+  }
+  fflush(stdout); fprintf(stderr, "\n[emu] %.1f 秒で終わり", lim); if (getenv("DUMP")) dump(); return 0;
+}

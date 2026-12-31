@@ -1,0 +1,58 @@
+// Pico 2 (PSRAM なし)。Linux はコア 0 だけで動かす
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "Raspberry Pi Pico 2";
+	compatible = "raspberrypi,pico2", "raspberrypi,rp2350";
+	interrupt-parent = <&nvic>;
+
+	chosen {
+		bootargs = "console=ttyAMA0,115200 earlycon=pl011,mmio32,0x40070000 rdinit=/init panic=0";
+		stdout-path = &uart0;
+	};
+
+	memory@20000000 {		/* SRAM 520 KB のうち 480 KB。残りは起動プログラムとコア 1 用 */
+		device_type = "memory";
+		reg = <0x20000000 0x78000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-m33";
+			reg = <0>;
+		};
+	};
+
+	nvic: interrupt-controller@e000e100 {
+		compatible = "arm,armv7m-nvic";
+		reg = <0xe000e100 0xc00>;
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		arm,num-irq-priority-bits = <4>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		timer@400b0000 {
+			compatible = "raspberrypi,rp2350-timer";
+			reg = <0x400b0000 0x1000>;
+			interrupts = <0>;
+		};
+
+		uart0: serial@40070000 {	/* 速さとピンは、起動プログラムが決めておく */
+			compatible = "arm,sbsa-uart";
+			reg = <0x40070000 0x1000>;
+			interrupts = <33>;
+			current-speed = <115200>;
+		};
+	};
+};
