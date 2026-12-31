@@ -16,8 +16,8 @@ setInterval(()=>fetch('/state').then(r=>r.json()).then(s=>{g('n').textContent=s.
 def led(cmd):
     with open("/dev/core1fw") as f:
         name = f.read().strip()
-    if name != "led":                       # コア 1 に、カラー LED のプログラムを入れて起こす
-        with open("/lib/core1/led.bin", "rb") as src, open("/dev/core1fw", "wb") as dst:
+    if name != "io":                        # コア 1 に、カラー LED のプログラムを入れて起こす
+        with open("/lib/core1/io.bin", "rb") as src, open("/dev/core1fw", "wb") as dst:
             dst.write(src.read())
     with open("/dev/core1", "w") as f:
         f.write(cmd + "\n")

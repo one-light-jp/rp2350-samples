@@ -11,10 +11,10 @@ typedef uint32_t u32; typedef uint64_t u64; typedef int32_t s32; typedef uint16_
 #define SRAM_SZ (520u << 10)
 #define MHZ 150
 static u8 *flash, *psram, *sram, rom[32 << 10];
-static u32 r[16], sp_[2], primask, basepri, faultmask, control, N, Z, C, V, itstate, ipsr;   // sp_[0]=MSP, [1]=PSP
+static u32 r[16], sp_[2], splim[2], primask, basepri, faultmask, control, N, Z, C, V, itstate, ipsr;   // sp_[0]=MSP, [1]=PSP
 static u32 apb[0x140000 / 4], vtor, shcsr, shpr[3], cpacr, ccr = 0x201, actlr, cfsr, bfar, fpccr = 0xc0000000u;
 static u32 en[2], pend[2], act[2], syspend, sysact; static u8 prio[64];
-static u32 syst_csr, syst_rvr, syst_cvr; static u64 cyc; static u32 ipc; static int excl, sleeping;
+static u32 syst_csr, syst_rvr, syst_cvr; static u64 cyc, syst_next; static u32 ipc; static int excl, sleeping;
 static u32 alarm_[4], armed, tintr, tinte; static const char *in; static u32 rxd, rxfull; static u64 rxnext;
 static u32 hist[64], hp; static int trace_faults;
 #define APB(a) apb[((a) - 0x40000000u) >> 2]
@@ -28,8 +28,8 @@ static void dump(void) {
 }
 static void die(const char *m, u32 v) { fflush(stdout); fprintf(stderr, "\n[emu] 止まりました: %s %08x (%.3f 秒)", m, v, cyc / (MHZ * 1e6)); dump(); exit(1); }
 // ---- 2 つのコア。下の変数はいつも「今のコア」の物で、切り替えるときに入れ替える
-#define CORE(X) X(r) X(sp_) X(primask) X(basepri) X(faultmask) X(control) X(N) X(Z) X(C) X(V) X(itstate) X(ipsr) X(vtor) X(shcsr) X(shpr) X(cpacr) X(ccr) X(actlr) X(cfsr) X(bfar) X(fpccr) \
-  X(en) X(pend) X(act) X(syspend) X(sysact) X(prio) X(syst_csr) X(syst_rvr) X(syst_cvr) X(ipc) X(npc) X(fault_ex) X(excl) X(sleeping)
+#define CORE(X) X(r) X(sp_) X(splim) X(primask) X(basepri) X(faultmask) X(control) X(N) X(Z) X(C) X(V) X(itstate) X(ipsr) X(vtor) X(shcsr) X(shpr) X(cpacr) X(ccr) X(actlr) X(cfsr) X(bfar) X(fpccr) \
+  X(en) X(pend) X(act) X(syspend) X(sysact) X(prio) X(syst_csr) X(syst_rvr) X(syst_cvr) X(syst_next) X(ipc) X(npc) X(fault_ex) X(excl) X(sleeping)
 static u32 npc, fault_ex;                              // 次の命令の番地。命令の途中で起きた例外の番号
 #define FIELD(v) __typeof__(v) v;
 static struct { CORE(FIELD) } other;                   // 止まっている方のコア
@@ -61,12 +61,12 @@ static u32 io_rd(u32 a) {
     case 0xe000e004: return 1;                         // ICTR: 33〜64 本
     case 0xe000e008: return actlr;
     case 0xe000e010: { u32 v = syst_csr; syst_csr &= ~0x10000u; return v; }
-    case 0xe000e014: return syst_rvr;  case 0xe000e018: return syst_cvr;
+    case 0xe000e014: return syst_rvr;  case 0xe000e018: return syst_csr & 1 ? (syst_next - cyc) & 0xffffff : syst_cvr;
     case 0xe000e100: case 0xe000e180: return en[0];  case 0xe000e104: case 0xe000e184: return en[1];
     case 0xe000e200: case 0xe000e280: return pend[0];  case 0xe000e204: case 0xe000e284: return pend[1];
     case 0xe000e300: return act[0];  case 0xe000e304: return act[1];
     case 0xe000ed00: return 0x411fd210;
-    case 0xe000ed04: return ipsr | (syspend >> 14 & 1) << 28 | (__builtin_popcount(sysact) + __builtin_popcount(act[0]) + __builtin_popcount(act[1]) <= 1) << 11;   // RETTOBASE
+    case 0xe000ed04: return ipsr | (syspend >> 14 & 1) << 28 | (syspend >> 15 & 1) << 26 | (__builtin_popcount(sysact) + __builtin_popcount(act[0]) + __builtin_popcount(act[1]) <= 1) << 11;   // RETTOBASE
     case 0xe000ed08: return vtor;  case 0xe000ed0c: return 0xfa050000;  case 0xe000ed10: return 0;
     case 0xe000ed14: return ccr;  case 0xe000ed18: return shpr[0];  case 0xe000ed1c: return shpr[1];  case 0xe000ed20: return shpr[2];
     case 0xe000ed24: return shcsr;  case 0xe000ed28: return cfsr;  case 0xe000ed38: return bfar;  case 0xe000ed88: return cpacr;
@@ -115,10 +115,10 @@ static void io_wr(u32 a, u32 v, int n) {
     if (n == 1 && b - 0xe000ed18u < 12) { ((u8 *)shpr)[a - 0xe000ed18u] = v; return; }
     switch (b) {
       case 0xe000e008: actlr = v; return;
-      case 0xe000e010: syst_csr = v & 7; return;  case 0xe000e014: syst_rvr = v & 0xffffff; return;  case 0xe000e018: syst_cvr = 0; return;
+      case 0xe000e010: if (v & ~syst_csr & 1) syst_next = cyc + syst_rvr + 1; syst_csr = v & 7; return;  case 0xe000e014: syst_rvr = v & 0xffffff; return;  case 0xe000e018: syst_cvr = 0; syst_next = cyc + syst_rvr + 1; return;
       case 0xe000e100: en[0] |= v; return;  case 0xe000e104: en[1] |= v; return;  case 0xe000e180: en[0] &= ~v; return;  case 0xe000e184: en[1] &= ~v; return;
       case 0xe000e200: pend[0] |= v; return;  case 0xe000e204: pend[1] |= v; return;  case 0xe000e280: pend[0] &= ~v; return;  case 0xe000e284: pend[1] &= ~v; return;
-      case 0xe000ed04: if (v >> 28 & 1) syspend |= 1 << 14; if (v >> 27 & 1) syspend &= ~(1u << 14); return;
+      case 0xe000ed04: if (v >> 28 & 1) syspend |= 1 << 14; if (v >> 27 & 1) syspend &= ~(1u << 14); if (v >> 26 & 1) syspend |= 1 << 15; if (v >> 25 & 1) syspend &= ~(1u << 15); return;
       case 0xe000ed08: if (v & 127) die("VTOR のそろえ方", v); vtor = v; return;
       case 0xe000ed0c: if (v >> 16 == 0x5fa && v & 4) { fflush(stdout); fprintf(stderr, "\n[emu] ソフトウェアのリセット\n"); exit(0); } return;
       case 0xe000ed14: ccr = v | 0x200; return;  case 0xe000ed18: shpr[0] = v; return;  case 0xe000ed1c: shpr[1] = v; return;  case 0xe000ed20: shpr[2] = v; return;
@@ -256,6 +256,7 @@ static int pickirq(void) {
   return best && bp < (basepri || primask || faultmask || ipsr ? curprio() : 256) ? best : 0;
 }
 static void tick(void) {                               // まとめて進める周辺回路
+  if (syst_csr & 1 && cyc >= syst_next) { syst_csr |= 1 << 16; if (syst_csr & 2) syspend |= 1 << 15; syst_next += syst_rvr + 1; if (syst_next <= cyc) syst_next = cyc + syst_rvr + 1; }   // CPU の中の時計。コア 1 の FreeRTOS が使う
   u32 t = us(); if (bell[cur]) pend[0] |= 1u << 26;
   if (cur) { for (int i = 0; i < 4; i++) { if (armed1 >> i & 1 && (s32)(t - alarm1[i]) >= 0 && t - alarm1[i] < 1000) tintr1 |= 1u << i, armed1 &= ~(1u << i); if ((tintr1 & tinte1) >> i & 1) pend[0] |= 1u << (4 + i); } return; }
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && (s32)(t - alarm_[i]) >= 0 && t - alarm_[i] < 100000) tintr |= 1u << i, armed &= ~(1u << i);
@@ -295,13 +296,13 @@ static void ldr15(int d, u32 v) { if (d == 15) bx(v); else r[d] = v; }
 #define UNDEF(x) do { cfsr |= 1 << 16; if (!(shcsr >> 18 & 1)) die("未対応の命令", x); if (!trace_faults++) fprintf(stderr, "\n[emu] 未対応の命令 %08x pc=%08x\n", x, ipc); fault_ex = 6; return; } while (0)
 static u32 mrs(int s) {
   switch (s) { case 0 ... 3: return xpsr() & (s == 0 || s == 2 ? 0xf8000000u : 0xf80001ffu); case 5: case 7: return ipsr;
-    case 8: return SPI ? sp_[0] : r[13]; case 9: return SPI ? r[13] : sp_[1]; case 10: case 11: return 0; case 16: return primask; case 17: return basepri; case 19: return faultmask; case 20: return control; } return 0;
+    case 8: return SPI ? sp_[0] : r[13]; case 9: return SPI ? r[13] : sp_[1]; case 10: case 11: return splim[s - 10]; case 16: return primask; case 17: return basepri; case 19: return faultmask; case 20: return control; } return 0;
 }
 static void msr(int s, u32 v) {
   if (s < 4) { N = v >> 31; Z = v >> 30 & 1; C = v >> 29 & 1; V = v >> 28 & 1; return; }
   if (!ipsr && control & 1) return;
   switch (s) { case 8: if (SPI) sp_[0] = v; else r[13] = v; break; case 9: if (SPI) r[13] = v; else sp_[1] = v; break; case 16: primask = v & 1; break;
-    case 17: basepri = v & 255; break; case 18: if ((v & 255) && (!basepri || (v & 255) < basepri)) basepri = v & 255; break; case 19: faultmask = v & 1; break;
+    case 10: case 11: splim[s - 10] = v & ~7u; break; case 17: basepri = v & 255; break; case 18: if ((v & 255) && (!basepri || (v & 255) < basepri)) basepri = v & 255; break; case 19: faultmask = v & 1; break;
     case 20: if (!ipsr) { sp_[SPI] = r[13]; control = v & 3; r[13] = sp_[SPI]; } else control = (control & 2) | (v & 1); break; }
 }
 static u32 rot(u32 v, int n) { n &= 31; return n ? v >> n | v << (32 - n) : v; }
@@ -460,7 +461,7 @@ static void t32(u32 i) {
 static void step(void) {                               // 今のコアで、1 命令進める
   static u32 romcode;
   if (!(cyc & 31) || sleeping) {
-    tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; if (syst_csr & 1) syst_cvr = (syst_cvr - 32) & 0xffffff; return; }
+    tick(); if (sleeping && !(pend[0] & en[0]) && !(pend[1] & en[1]) && !syspend) { cyc = (cyc | 31) + 1; return; }
     sleeping = 0;
   }
   int e; if ((syspend || pend[0] & en[0] || pend[1] & en[1]) && (e = pickirq())) {
@@ -474,20 +475,22 @@ static void step(void) {                               // 今のコアで、1 �
   ipc = r[15]; hist[hp++ & 63] = ipc; u16 *p = (u16 *)memp(ipc, 2, 0); if (!p) die("命令を読めない番地", ipc);
   u32 i = *p; int big = i >= 0xe800, run = 1, s = 1; if (big) { u16 *w = (u16 *)memp(ipc + 2, 2, 0); i = i << 16 | *w; }
   npc = ipc + (big ? 4 : 2); u32 it = itstate; if (it & 15) { run = cond(it >> 4); s = 0; }
+  u32 sp0 = r[13];
   if (run) { if (big) t32(i); else t16(i, s); }
+  if (r[13] < sp0 && r[13] < splim[SPI] && !fault_ex) { r[13] = sp0; cfsr |= 1 << 20; fault_ex = 6; }   // スタックあふれ (STKOF)
   if (it & 15 && itstate == it) itstate = it & 7 ? (it & 0xe0) | (it << 1 & 31) : 0;
   if (fault_ex) {
     int x = fault_ex; fault_ex = 0; if (x != 11 && !(shcsr >> (x == 5 ? 17 : 18) & 1)) die("例外 (HardFault)", x);
     if (exprio(x) >= curprio()) die("この優先度では受けられない例外", x);
     if (x != 11) itstate = it; enter(x, x == 11 ? npc : ipc);
   } else r[15] = npc;
-  cyc++; if (syst_csr & 1) syst_cvr = (syst_cvr - 1) & 0xffffff;
+  cyc++;
 }
 static void run1(void) {                               // コア 1 を、コア 0 と同じ時刻まで進める
   if (!c1on) return;
   swapcore(); u64 to = cyc; cyc = c1cyc;
   while (cyc < to && c1on) {
-    if (sleeping) { tick(); if (!(pend[0] & en[0])) { u64 t = to; for (int i = 0; i < 4; i++) if (armed1 >> i & 1) { u64 w = (us() + (u32)(alarm1[i] - (u32)us())) * MHZ; if (w < t) t = w; } cyc = t > cyc ? t : cyc + 1; continue; } sleeping = 0; }
+    if (sleeping) { tick(); if (!(pend[0] & en[0]) && !syspend) { u64 t = to; if (syst_csr & 1 && syst_next < t) t = syst_next; for (int i = 0; i < 4; i++) if (armed1 >> i & 1) { u64 w = (us() + (u32)(alarm1[i] - (u32)us())) * MHZ; if (w < t) t = w; } cyc = t > cyc ? t : cyc + 1; continue; } sleeping = 0; }
     step();
   }
   c1cyc = cyc > to ? cyc : to; swapcore(); cyc = to;

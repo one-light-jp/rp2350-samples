@@ -7,5 +7,8 @@ case "$QUERY_STRING" in
   fill-*-*-*) IFS=-; set -- $QUERY_STRING; unset IFS; c="fill $2 $3 $4";;
   *) echo 使えない命令です; exit;;
 esac
-[ "$(cat /dev/core1fw)" = led ] || cat /lib/core1/led.bin > /dev/core1fw
+# コア 1 が止まっていたら入れる。同時に来た要求が一緒に入れないように、フォルダーを順番待ちの印にする (2 秒まで待つ)
+n=0; until mkdir /tmp/.core1 2>/dev/null || [ $n = 20 ]; do usleep 100000; n=$((n+1)); done
+[ "$(cat /dev/core1fw)" = io ] || cat /lib/core1/io.bin > /dev/core1fw
+rmdir /tmp/.core1
 echo $c > /dev/core1 && echo $c

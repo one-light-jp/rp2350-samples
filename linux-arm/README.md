@@ -12,7 +12,7 @@ RP2350 の Arm コア（Cortex-M33）で、公式の Linux 6.15 を動かしま�
 | パイプ | 2 つまで。失敗もある | 5 つで確認 |
 | Python | 入らない | MicroPython 1.22.2 |
 | 追加のコマンド | | `top`、`less`、`awk`、`tar`、`gzip` など |
-| コア 1 | これから | `/dev/core1`。カラー LED（GP44）を `echo` で光らせる |
+| コア 1 | これから | FreeRTOS。`/dev/core1` で命令を送り、カラー LED（GP44）を光らせる |
 | USB で PC につなぐ | これから | COM ポート（シェル）と LAN（ブラウザーで開くページ）の複合デバイス |
 | LED（GP6、GP7）とボタン（GP16） | 使わない | `/sys/class/leds`、`/sys/class/gpio` |
 
@@ -82,7 +82,7 @@ bash user/build.sh buildroot ~/linux-rp2350b
 bash user/busybox-rp2350b.sh ~/linux-rp2350b
 bash user/micropython.sh micropython-1.22.2.tar.xz ~/linux-rp2350b
 cd ~/linux-rp2350b
-python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root,<このフォルダー>/user/root-rp2350b rootfs.romfs 64 micropython led.bin
+python3 <このフォルダー>/user/mkromfs.py init.elf bb/busybox bb/busybox.links <このフォルダー>/user/root,<このフォルダー>/user/root-rp2350b rootfs.romfs 64 micropython io.bin
 ```
 
 ```sh
@@ -99,7 +99,7 @@ UF2 にするコマンドは同じです。
 |---|---|
 | 0x10000000 | 起動プログラムとデバイスツリー（256 KB） |
 | 0x10040000 | カーネル（3 MB まで。今は 1.4 MB） |
-| 0x10340000 | コマンドの romfs（2 MB まで。今は 725 KB） |
+| 0x10340000 | コマンドの romfs（2 MB まで。今は 749 KB） |
 | 0x10540000〜0x10FEFFFF | 読み書きできるディスク `/data`（10.7 MB） |
 | 0x10FF0000 | 予備（64 KB） |
 
@@ -110,23 +110,28 @@ UF2 にするコマンドは同じです。
 
 ### コア 1
 
-コア 1 では、Linux と別のプログラムを動かします。プログラムは `core1/` にあり、次のように作ります。できた `led.bin` を、上の `mkromfs.py` に渡すと `/lib/core1` に入ります。
+コア 1 では、Linux と別に [FreeRTOS](https://github.com/FreeRTOS/FreeRTOS-Kernel) を動かします。FreeRTOS の本体は、このリポジトリに入れていません。[V11.3.4](https://github.com/FreeRTOS/FreeRTOS-Kernel/releases/tag/V11.3.4) を取って、`FREERTOS_KERNEL_PATH` にフォルダーを入れてください（MIT ライセンス）。プログラムは `core1/` にあり、次のように作ります。できた `io.bin` を、上の `mkromfs.py` に渡すと `/lib/core1` に入ります。
 
 ```sh
+export FREERTOS_KERNEL_PATH=<FreeRTOS-Kernel のフォルダー>
 cmake -S core1 -B build/core1 -G Ninja -DPICO_BOARD=rp2350b_board -DPICO_BOARD_HEADER_DIRS=$PWD/../boards
 cmake --build build/core1
 ```
 
 ```sh
-cat /lib/core1/led.bin > /dev/core1fw     # プログラムを入れて、コア 1 を起こす
+cat /lib/core1/io.bin > /dev/core1fw      # プログラムを入れて、コア 1 を起こす
 echo fill 0 0 255 > /dev/core1            # 8 個とも青
 echo set 2 255 0 0 > /dev/core1           # 3 個目だけ赤
 echo rainbow > /dev/core1                 # 虹
 echo status > /dev/core1; head -1 /dev/core1
+echo tasks > /dev/core1; head -5 /dev/core1   # タスクの一覧
 : > /dev/core1fw                          # 止める
 ```
 
-- 自分のプログラムは、`core1/led.c` を見本に作り、`core1/CMakeLists.txt` に `core1_program(名前 ソース)` を追加します。`/data` に置いて、書き込み直さずに試せます。
+- 仕事ごとに、タスクを 1 つ作ります。自分の仕事は、`core1/led.c` を見本にタスクの関数を書き、`core1/io.c` の `app_main` に `c1_task("名前", 関数, スタックのバイト数, 優先度)` を追加します。ソースのファイルは `core1/CMakeLists.txt` に追加します。できた `io.bin` は、`/data` に置いて、書き込み直さずに試せます。
+- 優先度は 1〜7 で、大きいほど先に動きます。1 刻みは 1 ミリ秒です。FreeRTOS の関数を呼ぶ割り込みの優先度は、0x40〜0xF0 にしてください。
+- スタックがあふれると、コア 1 の全部のタスクが止まり、`/dev/core1` にタスクの名前が出ます。プログラムを入れ直すと、また動きます。
+- タスクのスタックと queue は、64 KB の場所から取ります（`core1/FreeRTOSConfig.h` の `configTOTAL_HEAP_SIZE`）。
 - 使ってよい物は、SRAM の 0x20010000〜0x2007FFFF、PIO、DMA、TIMER1、GP0・GP1・GP6・GP7・GP47 以外のピンです。
 - フラッシュと PSRAM には触れないでください。Linux がフラッシュに書いている間は読めません。
 - 止めると、PIO と DMA もリセットします。
@@ -198,7 +203,7 @@ unshare -Urn bash -c 'TAP=t0 ./m33emu flash.bin 30 & sleep 3; ip addr add 192.16
 | `kernel/timer-rp2350.c` | 時計のドライバー（TIMER0） |
 | `kernel/pico2.dts`、`pico2.config` | デバイスツリーとカーネルの設定 |
 | `kernel/rp2350b.dts`、`rp2350b.config` | RP2350Bボード用。設定は、Pico 2 と違う所だけ |
-| `core1/` | コア 1 で動かすプログラム。`start.c` が土台、`led.c` がカラー LED |
+| `core1/` | コア 1 で動かすプログラム。FreeRTOS の上で動く。`start.c` が土台、`io.c` が命令を受けるタスク、`led.c` がカラー LED のタスク、`FreeRTOSConfig.h` が設定 |
 | `kernel/core1-rp2350.c` | コア 1 を起こし、文字をやり取りするドライバー（`/dev/core1`、`/dev/core1fw`） |
 | `kernel/usb-rp2350.c` | USB のドライバー（RP2350Bボード用）。Linux の USB デバイスの仕組みから使う |
 | `kernel/gadget-rp2350.c` | PC から見える形（シリアルの端末 + LAN） |

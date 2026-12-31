@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 // RP2350 のコア 1 を、Linux から使う。Linux はコア 0 だけで動き、コア 1 では別のプログラムを動かす
 //
-//   cat /lib/core1/led.bin > /dev/core1fw   プログラムを SRAM に置いて、コア 1 を起こす
+//   cat /lib/core1/io.bin > /dev/core1fw   プログラムを SRAM に置いて、コア 1 を起こす
 //   echo rainbow > /dev/core1               文字を送る
 //   cat /dev/core1                          文字を受け取る
 //   : > /dev/core1fw                        止める

@@ -19,15 +19,20 @@
 static uint8_t rgb[LEDS][3];
 static int bright = 40;
 static bool rainbow;
+static QueueHandle_t lines;                    // console のタスクから届く命令
 
 // 送り終わってから線を 0.28 ミリ秒以上 0 にすると、LED が表示する。続けて送るときも、必ず空ける
 static void show(void) {
-  static uint32_t last;
+  static uint32_t last; uint32_t w[LEDS];
   while (timer1_hw->timerawl - last < 700) tight_loop_contents();      // FIFO に残った 8 個分 (0.25 ミリ秒) と、合図の分
   for (int i = 0; i < LEDS; i++) {
     uint32_t r = rgb[i][0] * bright / 255, g = rgb[i][1] * bright / 255, b = rgb[i][2] * bright / 255;
-    pio_sm_put_blocking(pio0, 0, g << 24 | r << 16 | b << 8);           // 緑、赤、青の順に送る
+    w[i] = g << 24 | r << 16 | b << 8;                                  // 緑、赤、青の順に送る
   }
+  // 8 個分は全部 FIFO に入るので、待たない。途中で 0.03 ミリ秒より長く空くと、LED は終わりと思うので、割り込ませない
+  taskENTER_CRITICAL();
+  for (int i = 0; i < LEDS; i++) pio_sm_put(pio0, 0, w[i]);
+  taskEXIT_CRITICAL();
   last = timer1_hw->timerawl;
 }
 
@@ -37,7 +42,7 @@ static void wheel(uint8_t *c, int h) {          // 色の輪。h は 0〜767 で
   c[a] = 255 - up; c[(a + 1) % 3] = up; c[(a + 2) % 3] = 0;
 }
 
-static void led_init(void) {
+static void hw_init(void) {
   pio_set_gpio_base(pio0, 16);                  // GP16〜47 を使う
   uint off = pio_add_program(pio0, &ws2812_program);
   pio_sm_config c = ws2812_program_get_default_config(off);
@@ -53,7 +58,7 @@ static void led_init(void) {
 
 static int number(char **s) { int v = strtol(*s, s, 10); return v < 0 ? 0 : v > 255 ? 255 : v; }
 
-static void command(char *s) {
+static void run(char *s) {
   char *p = strchr(s, ' ');
   if (p) *p++ = 0; else p = s + strlen(s);
   if (!strcmp(s, "fill") || !strcmp(s, "off")) {
@@ -68,16 +73,26 @@ static void command(char *s) {
   } else if (!strcmp(s, "rainbow")) rainbow = true;
   else if (!strcmp(s, "bright")) bright = number(&p);
   else if (!strcmp(s, "status")) c1_print(rainbow ? "led rainbow\n" : "led ok\n");
-  else c1_print("fill、set、rainbow、bright、off、status が使えます\n");
+  else c1_print("fill、set、rainbow、bright、off、status、tasks が使えます\n");
 }
 
-int main(void) {
-  char line[64];
-  led_init();
-  for (uint32_t t = 0;; t++) {
-    while (c1_getline(line, sizeof line)) command(line);
+static void led_task(void *arg) {
+  static char line[C1_LINE];
+  TickType_t last = xTaskGetTickCount();
+  hw_init();
+  for (uint32_t t = 0;;) {
+    TickType_t d = xTaskGetTickCount() - last;
+    if (xQueueReceive(lines, line, d < 20 ? 20 - d : 0)) {              // 次の 20 ミリ秒まで待つ。命令が来たら、すぐに動く
+      do run(line); while (xQueueReceive(lines, line, 0));
+    } else last = xTaskGetTickCount(), t++;
     if (rainbow) for (int i = 0; i < LEDS; i++) wheel(rgb[i], t * 4 + i * 768 / LEDS);
     show();
-    c1_wait_us(20000);                          // 次まで線が 0 のまま。これが「表示して」の合図になる
   }
+}
+
+void led_command(const char *line) { xQueueSend(lines, line, portMAX_DELAY); }       // いっぱいなら、空くまで待つ
+
+void led_init(void) {
+  lines = xQueueCreate(4, C1_LINE);
+  c1_task("led", led_task, 2048, 3);
 }
