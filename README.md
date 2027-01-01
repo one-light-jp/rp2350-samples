@@ -9,6 +9,8 @@
 
 [`linux/`](linux): RISC-V コアと PSRAM で、Linux 6.15 を動かします。構築の方法は、中の README と[ホームページ](https://www.one-light.jp/product/rp2350b/linux/)にあります。
 
+[`linux-arm/`](linux-arm): Arm コアで Linux 6.15 を動かします。Pico 2 版（PSRAM なし）は実機で動きました。[ページ](https://www.one-light.jp/product/rp2350b/linux/pico2/)に、作った手順があります。RP2350Bボード版もあり、こちらは模擬実行までの確認です。
+
 ## PIO
 
 配線としくみは、それぞれのフォルダーの README にあります。「ページ」は、図を動かして試せるホームページ版です。
