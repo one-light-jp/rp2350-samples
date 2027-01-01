@@ -1,4 +1,4 @@
-// モーターを 2 ミリ秒に 1 歩ずつ回しながら、LCD に絵を描き続ける
+// モーターを 4 ミリ秒に 1 歩ずつ回しながら、LCD に絵を描き続ける
 // ボタンを押すたびに、モーターの係が「コア 0 が絵の合間に」と「コア 1 だけで」に切り替わる
 // 直前の 240 歩が時間どおりなら GP6、ずれていれば GP7 の LED をつける
 #include <math.h>
@@ -6,22 +6,22 @@
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/multicore.h"
-#include "hardware/spi.h"
+#include "hardware/structs/sio.h"
 
-#define PIN_COIL   2        // GP2〜5 を ULN2003 の IN1〜IN4 へ
+#define PIN_COIL   24       // GP24〜27 を ULN2003 の IN1〜IN4 へ
 #define PIN_OK     6        // 時間どおりのときの LED
 #define PIN_LATE   7        // ずれているときの LED
 #define PIN_BUTTON 16       // ボタン。GND との間につなぐ
-#define PIN_BLK    36       // ここから下は LCD（ST7789、240 × 240）
-#define PIN_CS     37
-#define PIN_SCL    38
-#define PIN_SDA    39
-#define PIN_DC     40
-#define PIN_RES    41
+#define PIN_DATA   32       // ここから下は 3.5 インチの LCD（ILI9488、480 × 320）。GP32〜39 が D0〜D7
+#define PIN_WR     40
+#define PIN_DC     41
+#define PIN_CS     42
+#define PIN_RST    43
+#define HI(pin)    (1u << ((pin) - 32))     // GP32 から上は、別のレジスターで動かす
 
-#define PERIOD 2000         // 1 歩の間隔。マイクロ秒
-#define TURN   4096         // 1 回転の歩数
-#define SIZE   240          // 画面の幅と高さ
+#define PERIOD 4000         // 1 歩の間隔。マイクロ秒
+#define TURN   2048         // 1 回転の歩数
+#define SIZE   240          // 絵の幅と高さ
 #define GREEN  0x3ecf
 #define RED    0xf9f1
 #define GRAY   0x4a69
@@ -33,13 +33,13 @@ static volatile uint32_t steps;             // 歩いた数
 static volatile uint32_t gap[SIZE];         // 直前の 240 歩の間隔。マイクロ秒
 static uint32_t last;                       // 前の 1 歩の時刻
 
-// 電気を流すコイルの順番。この表と step() は、フラッシュを待たないように RAM に置く
-static const uint8_t __not_in_flash("coil") coil[8] = { 1, 3, 2, 6, 4, 12, 8, 9 };
+// 電気を流すコイルの順番。流すのは、いつも 1 つ。この表と step() は、フラッシュを待たないように RAM に置く
+static const uint8_t __not_in_flash("coil") coil[4] = { 1, 2, 4, 8 };
 
 // 1 歩進める
 static void __not_in_flash_func(step)(void) {
   uint32_t now = time_us_32(), n = steps;
-  gpio_put_masked(15u << PIN_COIL, (uint32_t)coil[n % 8] << PIN_COIL);
+  gpio_put_masked(15u << PIN_COIL, (uint32_t)coil[n % 4] << PIN_COIL);
   gap[n % SIZE] = now - last;
   last = now;
   steps = n + 1;
@@ -60,46 +60,59 @@ static void __not_in_flash_func(core1_main)(void) {
   }
 }
 
+// 1 バイトを 8 本の線に出す。WR を 0 から 1 に上げた瞬間に、LCD が読む
+static inline void put8(uint8_t v) {
+  sio_hw->gpio_hi_clr = 0xff | HI(PIN_WR);
+  sio_hw->gpio_hi_set = v;
+  busy_wait_at_least_cycles(5);
+  sio_hw->gpio_hi_set = HI(PIN_WR);
+  busy_wait_at_least_cycles(5);
+}
+
 static void lcd_command(uint8_t command, const uint8_t *data, size_t length) {
-  gpio_put(PIN_CS, 0);
   gpio_put(PIN_DC, 0);                      // 0 = 命令
-  spi_write_blocking(spi0, &command, 1);
+  put8(command);
   gpio_put(PIN_DC, 1);                      // 1 = データ
-  if (length) spi_write_blocking(spi0, data, length);
-  gpio_put(PIN_CS, 1);
+  while (length--) put8(*data++);
+}
+
+// これから書く範囲を決める。続けて送った色が、左上から順に入る
+static void lcd_window(uint x, uint y, uint w, uint h) {
+  uint x1 = x + w - 1, y1 = y + h - 1;
+  lcd_command(0x2a, (uint8_t[]){ x >> 8, x, x1 >> 8, x1 }, 4);
+  lcd_command(0x2b, (uint8_t[]){ y >> 8, y, y1 >> 8, y1 }, 4);
+  lcd_command(0x2c, NULL, 0);
 }
 
 static void lcd_init(void) {
-  spi_init(spi0, 40 * 1000 * 1000);         // 150 MHz を割るので、実際は 37.5 MHz
-  gpio_set_function(PIN_SCL, GPIO_FUNC_SPI);
-  gpio_set_function(PIN_SDA, GPIO_FUNC_SPI);
-  const uint out[] = { PIN_CS, PIN_DC, PIN_RES, PIN_BLK };
-  for (uint i = 0; i < count_of(out); i++) {
-    gpio_init(out[i]);
-    gpio_put(out[i], out[i] == PIN_CS);     // CS だけ 1 から始める
-    gpio_set_dir(out[i], GPIO_OUT);
+  for (uint p = PIN_DATA; p <= PIN_RST; p++) {
+    gpio_init(p);
+    gpio_put(p, p >= PIN_WR);               // WR、DC、CS、RST は 1 から始める
+    gpio_set_dir(p, GPIO_OUT);
   }
+  gpio_put(PIN_RST, 0);
   sleep_ms(10);
-  gpio_put(PIN_RES, 1);                     // リセットを外す
+  gpio_put(PIN_RST, 1);                     // リセットを外す
   sleep_ms(120);
+  gpio_put(PIN_CS, 0);                      // 話す相手は LCD だけなので、選んだままにする
   lcd_command(0x11, NULL, 0);               // 眠りから起こす
   sleep_ms(120);
   lcd_command(0x3a, (uint8_t[]){ 0x55 }, 1);            // 1 つの点は 16 ビット
-  lcd_command(0x36, (uint8_t[]){ 0x00 }, 1);            // 画面の向き
+  lcd_command(0x36, (uint8_t[]){ 0x28 }, 1);            // 横長に使う
   lcd_command(0x21, NULL, 0);               // IPS の LCD なので、色を反転する
-  lcd_command(0x2a, (uint8_t[]){ 0, 0, 0, SIZE - 1 }, 4);   // 横の範囲
-  lcd_command(0x2b, (uint8_t[]){ 0, 0, 0, SIZE - 1 }, 4);   // 縦の範囲
+  lcd_window(0, 0, 480, 320);               // 画面全体を黒くしてから、
+  for (uint i = 0; i < 480 * 320 * 2; i++) put8(0);
   lcd_command(0x29, NULL, 0);               // 表示を始める
 }
 
+// 絵を画面の真ん中に出す。送り終わるまで、CPU は手を離せない
 static void lcd_show(void) {
-  lcd_command(0x2c, NULL, 0);               // これから絵を送る
-  gpio_put(PIN_CS, 0);
-  spi_set_format(spi0, 16, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
-  spi_write16_blocking(spi0, picture[0], SIZE * SIZE);
-  spi_set_format(spi0, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
-  gpio_put(PIN_CS, 1);
-  gpio_put(PIN_BLK, 1);                     // 最初の絵が入ってから、明かりをつける
+  lcd_window((480 - SIZE) / 2, (320 - SIZE) / 2, SIZE, SIZE);
+  for (uint y = 0; y < SIZE; y++)
+    for (uint x = 0; x < SIZE; x++) {
+      put8(picture[y][x] >> 8);
+      put8(picture[y][x]);
+    }
 }
 
 static void dot(int x, int y, int size, uint16_t color) {

@@ -7,15 +7,15 @@
 #include "hardware/pio.h"
 #include "stepper.pio.h"
 
-#define PIN_COIL   2        // GP2〜5 が IN1〜IN4
+#define PIN_COIL   24       // GP24〜27 が IN1〜IN4
 #define PIN_BUTTON 16       // ボタン。GND との間につなぐ
-#define TURN       4096     // 1 回転の歩数 (磁石が 64 歩で 1 周、ギアが約 64 分の 1)
-#define V_START    200      // 歩き出しの速さ (1 秒の歩数)
-#define V_TOP      900      // 一番速いとき
-#define ACCEL      1000     // 1 秒で増やす速さ
+#define TURN       2048     // 1 回転の歩数 (磁石が 32 歩で 1 周、ギアが約 64 分の 1)
+#define V_START    100      // 歩き出しの速さ (1 秒の歩数)
+#define V_TOP      450      // 一番速いとき
+#define ACCEL      500      // 1 秒で増やす速さ
 #define HOLD_US    100000   // 着いてから、コイルの電流を切るまで
 
-static const uint8_t coil[8] = { 1, 3, 2, 6, 4, 12, 8, 9 };     // 1 つ、2 つ、1 つ… と順に入れる
+static const uint8_t coil[4] = { 1, 2, 4, 8 };   // 電気を流すのは、いつも 1 つ
 static uint32_t move[TURN + 1];
 static PIO pio = pio0;
 static uint sm;
@@ -52,7 +52,7 @@ static uint32_t interval(uint n, uint steps) {
 // 動きを全部表にしてから、DMA に渡す。渡したら CPU の仕事は終わり
 static void stepper_move(uint steps, int dir) {
   for (uint n = 0; n < steps; n++) {
-    now = (now + dir) & 7;
+    now = (now + dir) & 3;
     uint32_t us = n == steps - 1 ? HOLD_US : interval(n, steps);
     move[n] = coil[now] | (us - 3) << 4;        // 1 歩に、待つ以外の 3 命令がかかる
   }

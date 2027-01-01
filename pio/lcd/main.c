@@ -1,4 +1,4 @@
-// 240×320 の LCD (ILI9341) に、跳ねるボールを 40 個描く。1 秒に 60 画面
+// 3.5 インチの LCD (ILI9488、480×320) の真ん中に、跳ねるボールを 40 個描く。1 秒に 60 枚
 #include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
@@ -8,10 +8,12 @@
 
 #define PIN_DATA  32        // GP32〜39 が D0〜D7
 #define PIN_WR    40
-#define PIN_DC    41        // 0 = 命令、1 = データ。RS と書いてある物もある
+#define PIN_DC    41        // 0 = 命令、1 = データ
 #define PIN_CS    42
 #define PIN_RST   43
-#define W 320
+#define LCD_W 480
+#define LCD_H 320
+#define W 320               // 絵の大きさ。2 枚分のメモリーに収まるように、画面より小さくする
 #define H 240
 
 static uint16_t screen[2][H][W];                // 片方を送る間に、もう片方へ描く
@@ -80,6 +82,7 @@ static void lcd_init(void) {
   sleep_ms(120);
   lcd_command(0x3a, (uint8_t[]){ 0x55 }, 1);    // 1 ピクセル = 16 ビット
   lcd_command(0x36, (uint8_t[]){ 0x28 }, 1);    // 横長に使う
+  lcd_command(0x21, NULL, 0);                   // IPS の LCD なので、色を反転する
 }
 
 // ---- 跳ねるボール。位置と速さは 1/16 ピクセル単位 ----
@@ -134,7 +137,7 @@ static void draw_balls(uint16_t (*s)[W]) {
 int main(void) {
   lcd_init();
   new_balls();
-  lcd_draw(0, 0, W, H, screen[0]);              // 真っ黒にしてから、表示を始める
+  for (int y = 0; y < LCD_H; y += LCD_H / 2) lcd_draw(0, y, LCD_W, LCD_H / 2, screen[0]);   // 真っ黒にしてから、表示を始める
   lcd_command(0x29, NULL, 0);
   absolute_time_t next = get_absolute_time();
   for (int back = 1;; back ^= 1) {
@@ -142,6 +145,6 @@ int main(void) {
     draw_balls(screen[back]);
     next = delayed_by_us(next, 16667);
     sleep_until(next);
-    lcd_draw(0, 0, W, H, screen[back]);
+    lcd_draw((LCD_W - W) / 2, (LCD_H - H) / 2, W, H, screen[back]);
   }
 }
