@@ -37,6 +37,7 @@ static const char *start_riscv(void) {
 	hw_clear_bits(&psm_hw->frce_off, PSM_FRCE_OFF_PROC1_BITS);  // 入れ直す。ここで切り替わる
 	if (!get(&v)) return "コア 1 が起きません";
 	if (!(otp_hw->archsel_status & OTP_ARCHSEL_STATUS_CORE1_BITS)) return "コア 1 が Arm のままです";
+	hw_clear_bits(&otp_hw->archsel, OTP_ARCHSEL_CORE1_BITS);    // 設定は再起動しても残る。次は Arm で起きるように、戻しておく
 
 	memcpy((void *)RV_RAM, riscv_bin, sizeof riscv_bin);        // RISC-V のプログラムを RAM に置く
 	__dmb();

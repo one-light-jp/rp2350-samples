@@ -109,7 +109,7 @@ static void rvstep(void) {
           case 16: *p = (s32)o < (s32)b ? o : b; v = o; break; case 20: *p = (s32)o > (s32)b ? o : b; v = o; break; case 24: *p = o < b ? o : b; v = o; break; case 28: *p = o > b ? o : b; v = o; break;
           default: goto ill; }
         break; }
-      case 0x73: switch (f3 == 2 && !(op >> 15 & 31) ? op >> 20 : 0) { case 0x301: v = 0x40901107; break; case 0xf12: v = 0x1b; break; case 0xf14: v = cur; break; default: goto ill; } break;
+      case 0x73: switch (f3 == 2 && !(op >> 15 & 31) ? op >> 20 : 0) { case 0x301: v = 0x40901105; break; case 0xf12: v = 0x1b; break; case 0xf14: v = cur; break; default: goto ill; } break;
       default: goto ill;
     }
   if (rd_) rvx[rd_] = v;
