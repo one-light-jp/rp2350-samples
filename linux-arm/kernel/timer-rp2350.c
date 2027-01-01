@@ -9,6 +9,7 @@
 #include <linux/io.h>
 #include <linux/of_address.h>
 #include <linux/of_irq.h>
+#include <linux/reboot.h>
 #include <linux/sched_clock.h>
 
 #define ALARM0		0x10
@@ -17,6 +18,10 @@
 #define INTR		0x3c		/* 1 を書くと消える */
 #define INTE		0x40
 #define HZ_US		1000000
+#define PSM_WDSEL	0x40018008
+#define WATCHDOG_CTRL	0x400d8000
+#define WATCHDOG_SCRATCH0 0x400d800c
+#define BOOTSEL_MAGIC	0xb0075e10	/* 起動プログラム (boot/main.c) と同じ値 */
 
 static void __iomem *base;
 
@@ -61,6 +66,17 @@ static irqreturn_t rp2350_timer_irq(int irq, void *dev)
 	return IRQ_HANDLED;
 }
 
+/* 再起動。水晶の発振だけを残して、コア 1 も部品も全部リセットする。SCRATCH0 の値は残る */
+static int rp2350_restart(struct notifier_block *nb, unsigned long mode, void *cmd)
+{
+	writel(cmd && !strcmp(cmd, "bootsel") ? BOOTSEL_MAGIC : 0, (void __iomem *)WATCHDOG_SCRATCH0);
+	writel(0x01fffff3, (void __iomem *)PSM_WDSEL);
+	writel(BIT(31), (void __iomem *)WATCHDOG_CTRL);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block rp2350_restart_nb = { .notifier_call = rp2350_restart, .priority = 192 };
+
 static int __init rp2350_timer_init(struct device_node *np)
 {
 	int irq, ret;
@@ -86,6 +102,7 @@ static int __init rp2350_timer_init(struct device_node *np)
 	rp2350_ce.cpumask = cpumask_of(0);
 	rp2350_ce.irq = irq;
 	clockevents_config_and_register(&rp2350_ce, HZ_US, 4, 0x7fffffff);
+	register_restart_handler(&rp2350_restart_nb);
 	return 0;
 }
 

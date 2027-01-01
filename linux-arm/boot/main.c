@@ -1,8 +1,10 @@
 // Linux の前に動く起動プログラム。クロック、UART、1 us の刻みを用意して、カーネルへ移る
 #include "pico/stdlib.h"
+#include "pico/bootrom.h"
 #include "hardware/structs/m33.h"
 #include "hardware/structs/nvic.h"
 #include "hardware/structs/systick.h"
+#include "hardware/structs/watchdog.h"
 #include "hardware/sync.h"
 #include "hardware/uart.h"
 #if PICO_PSRAM_SIZE_BYTES
@@ -55,6 +57,10 @@ extern char __bss_end__[];
 
 int main(void) {
   hard_assert(__bss_end__ <= (char *)0x20008000);       // この後ろは、Linux とコア 1 が使う
+  if (watchdog_hw->scratch[0] == 0xb0075e10) {         // Linux の bootsel の命令から来た。USB で書き込むモードに入る
+    watchdog_hw->scratch[0] = 0;
+    rom_reset_usb_boot(0, 0);
+  }
   // クロックと 1 us の刻みは、main より前に Pico SDK が用意している
   uart_init(uart0, 115200);
   gpio_set_function(0, UART_FUNCSEL_NUM(uart0, 0));

@@ -19,6 +19,7 @@ static u32 alarm_[4], armed, tintr, tinte; static const char *in; static u32 rxd
 static u32 hist[64], hp; static int trace_faults;
 #define APB(a) apb[((a) - 0x40000000u) >> 2]
 static u32 gpio_out, gpio_oe, blink[2]; static int psram_id, psram_on, qcmd, qn, qh, qt; static u8 qrx[64];
+static u32 last2; static u64 lastout, w2;
 static int noxip, flushed; static u32 nerase, nprog;      // フラッシュの書き込み中で、読めない。消去した 64 KB の数、書いたページの数
 static void dump(void) {
   fprintf(stderr, "\nirq en=%08x/%08x pend=%08x/%08x act=%08x/%08x prio0=%02x sysact=%08x shpr=%08x,%08x,%08x basepri=%02x 時計 armed=%x alarm=%u intr=%x inte=%x", en[0], en[1], pend[0], pend[1], act[0], act[1], prio[0], sysact, shpr[0], shpr[1], shpr[2], basepri, armed, alarm_[0], tintr, tinte);
@@ -179,10 +180,11 @@ static void io_wr(u32 a, u32 v, int n) {
     case 0x400b8010: case 0x400b8014: case 0x400b8018: case 0x400b801c: alarm1[b >> 2 & 3] = v; armed1 |= 1u << (b >> 2 & 3); return;
     case 0x400b8020: armed1 &= ~v; return;  case 0x400b803c: tintr1 &= ~v; return;  case 0x400b8040: tinte1 = v; return;
     case 0x400e0ffc: if (!flushed) die("CS を戻す前に XIP へ戻した", b); noxip = 0; return;       // 下のブート RAM のプログラムが書く
+    case 0x400d8000: if (v >> 31) { fflush(stdout); fprintf(stderr, "\n[emu] 再起動 (SCRATCH0=%08x、%.3f 秒)\n", APB(0x400d800c), cyc / (MHZ * 1e6)); exit(0); } break;
     case 0x40070000:
       if (!(APB(0x40070030) & 1)) die("UART が動いていない", b);
       if ((APB(0x40028004) & 31) != 2 || APB(0x40038004) & 0x180) die("GP0 が UART の出力になっていない", APB(0x40028004));
-      putchar(v & 255); if ((v & 255) == '\n') fflush(stdout); APB(0x4007003c) |= 0x20; return;
+      putchar(v & 255); last2 = last2 << 8 | (v & 255); lastout = cyc; if ((v & 255) == '\n') fflush(stdout); APB(0x4007003c) |= 0x20; return;
     case 0x400d0000: if ((APB(b) ^ v) & 13) qn = 0, qt = qh; break;
     case 0x400d0004: {                                 // フラッシュと PSRAM へ直接送る命令
       u8 x = 0xff; int cs = (APB(0x40028004 + 47 * 8) & 31) == 9 && !(APB(0x40038004 + 47 * 4) & 0x180), q = APB(0x400d0000);
@@ -278,7 +280,9 @@ static void tick(void) {                               // まとめて進める�
   if (cur && !smp) { for (int i = 0; i < 4; i++) { if (armed1 >> i & 1 && (s32)(t - alarm1[i]) >= 0 && t - alarm1[i] < 1000) tintr1 |= 1u << i, armed1 &= ~(1u << i); if ((tintr1 & tinte1) >> i & 1) pend[0] |= 1u << (4 + i); } return; }
   for (int i = 0; i < 4; i++) if (armed >> i & 1 && (s32)(t - alarm_[i]) >= 0 && t - alarm_[i] < 100000) tintr |= 1u << i, armed &= ~(1u << i);
   for (int i = 0; i < 4; i++) if ((tintr & tinte) >> i & 1) pend[0] |= 1u << i;
-  if (in && *in && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { if (*in == 1) { in++; rxnext = cyc + MHZ * 500000ull; return; }   // 文字 0x01 は、0.5 秒待つ印
+  if (in && *in == 2) { if (!w2) w2 = cyc;      // 文字 0x02 は、プロンプトが出るまで待つ印。3 秒待っても出なければ Ctrl-C を送る
+    if ((last2 & 0xffff) == 0x2320 && cyc > lastout + MHZ * 20000ull && cyc > w2 + MHZ * 20000ull) in++, w2 = 0; else if (cyc > w2 + MHZ * 3000000ull && !rxfull) { rxd = 3; rxfull = 1; APB(0x4007003c) |= 0x50; w2 = cyc; fputs("<<^C>>", stdout); } }
+  if (in && *in && *in != 2 && !rxfull && cyc > rxnext && cyc > 3ull * MHZ * 1000000) { if (*in == 1) { in++; rxnext = cyc + MHZ * 500000ull; return; }   // 文字 0x01 は、0.5 秒待つ印
     rxd = (u8)*in++; rxfull = 1; rxnext = cyc + MHZ * 87; APB(0x4007003c) |= 0x50; }
   if (uart_ris() & APB(0x40070038)) pend[1] |= 2;
   if (usbints() & UR(0x90)) pend[0] |= 1u << 14;

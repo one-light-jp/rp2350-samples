@@ -32,3 +32,7 @@ num kernel/printk/internal.h PRINTK_MESSAGE_MAX 512  # 画面に出す 1 行の�
 num kernel/printk/internal.h PRINTKRB_RECORD_MAX 256
 num mm/memblock.c INIT_MEMBLOCK_REGIONS 16           # もとは 128 (3 KB)
 num arch/arm/include/asm/irq.h NR_IRQS_LEGACY 1      # 割り込みの管理。先に 16 個作らず、使う分だけ作る
+# 読んだファイルの控え (ページキャッシュ) は、31 ページたまるまで「捨ててよい」名簿に載らない。この大きさの RAM では、
+# その手前で尽きて、捨てられないまま残る。足りなくなったら、探す前に名簿へ載せる
+grep -q '^	lru_add_drain();	/\* rp2350 \*/$' mm/vmscan.c || sed -i '/^static unsigned long do_try_to_free_pages/,/^retry:/s|^retry:|\tlru_add_drain();	/* rp2350 */\nretry:|' mm/vmscan.c
+grep -q '^	lru_add_drain();	/\* rp2350 \*/$' mm/vmscan.c
