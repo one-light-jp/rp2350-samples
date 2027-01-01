@@ -1,7 +1,7 @@
 # PIO で CAN を話す
 
 > [!WARNING]
-> **実機では未確認です。** ビルドと、PC 上での確認までです。
+> **RP2350Bボードの実機と、本物の CAN の線では未確認です。** Pico 2 では、1 つのチップの中に 2 台分を作って確かめました。
 
 [ホームページ版](https://www.one-light.jp/product/rp2350b/pio/can/)では、図を動かして試せます。
 
@@ -175,6 +175,7 @@ static volatile bool waiting;                   // 送りたいフレームが�
 
 static enum { WAIT, IDLE, FRAME, TAIL, ERROR_FLAG, STOPPED } state = WAIT;
 static int quiet, need = 11;                    // 続いた 1 の数と、必要な数
+static int hold;                                // 失敗の多い人が、次に送り始めるのを待つビット数。受けることはできる
 static uint8_t bit[128];                        // 受けたフレーム
 static int n, total, run, last, sent = 1, tail, flag;
 static uint32_t crc, recent;                    // recent = 最近の 32 ビット
@@ -197,7 +198,7 @@ static int __not_in_flash_func(fail)(bool count) {
   else if (rx_errors < 128) rx_errors++;
   weak = tx_errors > 127 || rx_errors > 127;
   if (tx_errors > 255) { state = STOPPED; return 1; }
-  if (weak) { wait_quiet(sending ? 24 : 16); return 1; }   // 失敗の多い人は、ほかの人の邪魔をしない
+  if (weak) { wait_quiet(16); hold = sending ? 8 : 0; return 1; }   // 失敗の多い人は、ほかの人の邪魔をしない
   state = ERROR_FLAG; flag = 6;
   return 0;
 }
@@ -220,9 +221,10 @@ static int __not_in_flash_func(on_bit)(int rx) {
   case IDLE:
     if (rx) {
       if (!sent) { sending = true; return fail(true); }     // 0 を出したのに 1 だった
+      if (hold) { hold--; return 1; }
       return !waiting;                          // 送りたければ、0 を出して始める
     }
-    state = FRAME; sending = waiting;           // 0 が見えたら、フレームの始まり
+    state = FRAME; sending = waiting && !hold; hold = 0;     // 0 が見えたら、フレームの始まり
     n = 1; bit[0] = 0; crc = 0; run = 1; last = 0; total = 128;
     return sending ? out[1] : 1;
 
@@ -251,7 +253,7 @@ static int __not_in_flash_func(on_bit)(int rx) {
   case TAIL:                                    // 区切り、返事、区切り、終わりの 1 が 7 個
     if (tail == 1) {
       if (sending && rx) return fail(false);    // だれも返事をくれない
-    } else if (!rx && tail < 9) {
+    } else if (!rx && (tail < 9 || sending)) {    // 送る側は、最後の 1 ビットまで異議を聞く
       return fail(true);
     }
     tail++;
@@ -266,7 +268,7 @@ static int __not_in_flash_func(on_bit)(int rx) {
 
   case ERROR_FLAG:
     if (--flag) return 0;
-    wait_quiet(sending && tx_errors > 127 ? 18 : 10);
+    wait_quiet(10); hold = sending && tx_errors > 127 ? 8 : 0;
     return 1;
 
   default:
@@ -394,13 +396,14 @@ cmake --build build/can
 
 `build/can/` にできた `.uf2` を、BOOTSEL で書き込みます。環境変数 `PICO_SDK_PATH` の設定は、[リポジトリの README](../../README.md#ビルド) にあります。
 
-<b>この例は、ビルドしたプログラムを PC 上の模擬実行で動かし、2 台のやり取り、3 台の競争、線の乱れからの送り直しを確かめています。</b> 別に作った検査用の送り手と解読器とも、正しく通じました。本物の線と、市販の CAN 機器との通信は、試作品で確かめてからお知らせします。
+<b>この例は、ビルドしたプログラムを PC 上の模擬実行で動かし、2 台のやり取り、3 台の競争、線の乱れからの送り直しを確かめています。</b> 別に作った検査用の送り手と解読器とも、正しく通じました。同じマイコンを載せた Pico 2 でも、1 つのチップの中に 2 台分を作り、線を乱す試験をしました（2027 年 1 月 1 日）。届いたデータの中身が壊れていたことは、1 度もありません。この試験で見つけた不具合 2 件は、修正してあります。本物の線と、市販の CAN 機器との通信は、試作品で確かめてからお知らせします。
 
 ## 使う前に知っておきたいこと
 
 - <b>走る車や、動いている機械にはつながないでください。</b> 学ぶためのサンプルで、規格への適合試験は受けていません。まちがった信号は、事故につながるおそれがあります。
-- <b>速さは 250 kbit/s までで確かめています。</b> 500 kbit/s では、考える時間が半分になり、余裕がほとんどありません。
+- <b>速さは 250 kbit/s までで確かめています。</b> 500 kbit/s では、考える時間が足りず、Pico 2 の試験でも通信できませんでした。
 - <b>送れるのは、11 ビットの ID だけです。</b> 29 ビットの ID は、受け取ることだけできます。CAN FD には対応していません。
+- <b>同じフレームが、2 回届くことがあります。</b> 最後の 1 ビットが乱れると、受けた側が正しく受け取っていても、送った側は送り直すからです。2 回届いても困らない内容にします。線がひどく乱れ続けると、抜けることもあります。
 - <b>相手がいないと、送り続けます。</b> だれかが返事をするまで、同じフレームを送り直すのが CAN の決まりです。
 - <b>失敗が続くと、自分から止まります。</b> 断線やショートのとき、ほかの人の邪魔をしないためです。もう一度使うには、RESET を押してください。
 

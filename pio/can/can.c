@@ -16,6 +16,7 @@ static volatile bool waiting;                   // 送りたいフレームが�
 
 static enum { WAIT, IDLE, FRAME, TAIL, ERROR_FLAG, STOPPED } state = WAIT;
 static int quiet, need = 11;                    // 続いた 1 の数と、必要な数
+static int hold;                                // 失敗の多い人が、次に送り始めるのを待つビット数。受けることはできる
 static uint8_t bit[128];                        // 受けたフレーム
 static int n, total, run, last, sent = 1, tail, flag;
 static uint32_t crc, recent;                    // recent = 最近の 32 ビット
@@ -38,7 +39,7 @@ static int __not_in_flash_func(fail)(bool count) {
   else if (rx_errors < 128) rx_errors++;
   weak = tx_errors > 127 || rx_errors > 127;
   if (tx_errors > 255) { state = STOPPED; return 1; }
-  if (weak) { wait_quiet(sending ? 24 : 16); return 1; }   // 失敗の多い人は、ほかの人の邪魔をしない
+  if (weak) { wait_quiet(16); hold = sending ? 8 : 0; return 1; }   // 失敗の多い人は、ほかの人の邪魔をしない
   state = ERROR_FLAG; flag = 6;
   return 0;
 }
@@ -61,9 +62,10 @@ static int __not_in_flash_func(on_bit)(int rx) {
   case IDLE:
     if (rx) {
       if (!sent) { sending = true; return fail(true); }     // 0 を出したのに 1 だった
+      if (hold) { hold--; return 1; }
       return !waiting;                          // 送りたければ、0 を出して始める
     }
-    state = FRAME; sending = waiting;           // 0 が見えたら、フレームの始まり
+    state = FRAME; sending = waiting && !hold; hold = 0;     // 0 が見えたら、フレームの始まり
     n = 1; bit[0] = 0; crc = 0; run = 1; last = 0; total = 128;
     return sending ? out[1] : 1;
 
@@ -92,7 +94,7 @@ static int __not_in_flash_func(on_bit)(int rx) {
   case TAIL:                                    // 区切り、返事、区切り、終わりの 1 が 7 個
     if (tail == 1) {
       if (sending && rx) return fail(false);    // だれも返事をくれない
-    } else if (!rx && tail < 9) {
+    } else if (!rx && (tail < 9 || sending)) {    // 送る側は、最後の 1 ビットまで異議を聞く
       return fail(true);
     }
     tail++;
@@ -107,7 +109,7 @@ static int __not_in_flash_func(on_bit)(int rx) {
 
   case ERROR_FLAG:
     if (--flag) return 0;
-    wait_quiet(sending && tx_errors > 127 ? 18 : 10);
+    wait_quiet(10); hold = sending && tx_errors > 127 ? 8 : 0;
     return 1;
 
   default:
